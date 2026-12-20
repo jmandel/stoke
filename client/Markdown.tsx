@@ -80,6 +80,7 @@ export function Markdown({ text, className = "", recipients, wiki = false }: { t
         "template", "noscript", "dialog", "marquee", "base", "meta", "link", "svg", "math",
       ],
       FORBID_ATTR: ["style", "srcset", "autofocus", "formaction", "xlink:href"],
+      SANITIZE_NAMED_PROPS: true,
       RETURN_DOM_FRAGMENT: true,
     });
     if (!result) return "";

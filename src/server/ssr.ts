@@ -270,26 +270,27 @@ export function createPublicSsr(deps: SsrDeps) {
     const today = new Date().toISOString().slice(0, 10);
     const featured =
       meetings.find((m) => m.startDate && m.endDate && m.startDate <= today && m.endDate >= today) ??
-      meetings.find((m) => m.startDate && m.startDate > today) ??
-      meetings[0];
-    const phase =
-      featured.startDate && featured.endDate && featured.startDate <= today && featured.endDate >= today
+      meetings
+        .filter((m) => m.startDate && m.startDate > today)
+        .sort((a, b) => a.startDate!.localeCompare(b.startDate!))[0];
+    const phase = featured
+      ? featured.startDate && featured.endDate && featured.startDate <= today && featured.endDate >= today
         ? "live"
-        : featured.startDate && featured.startDate > today
-          ? "upcoming"
-          : "past";
-    const label = phase === "live" ? "Happening now" : phase === "upcoming" ? "Up next" : "Most recent";
-    const featuredHtml =
-      `<a href="/meetings/${encodeURIComponent(featured.eventId)}" class="mtg-featured is-${phase}">` +
-      `<span class="mtg-featured-label">${label}</span>` +
-      `<span class="mtg-featured-title">${esc(featured.title)}</span>` +
-      `<span class="mtg-featured-meta"><span>${esc(fmtShortDate(featured.startDate, featured.endDate))}</span></span>` +
-      `</a>`;
+        : "upcoming"
+      : undefined;
+    const label = phase === "live" ? "Happening now" : "Up next";
+    const featuredHtml = featured
+      ? `<a href="/meetings/${encodeURIComponent(featured.eventId)}" class="mtg-featured is-${phase}">` +
+        `<span class="mtg-featured-label">${label}</span>` +
+        `<span class="mtg-featured-title">${esc(featured.title)}</span>` +
+        `<span class="mtg-featured-meta"><span>${esc(fmtShortDate(featured.startDate, featured.endDate))}</span></span>` +
+        `</a>`
+      : "";
     const rowsHtml = meetings
       .slice(0, 12)
       .map(
         (m) =>
-          `<a class="mtg-er" href="/meetings/${encodeURIComponent(m.eventId)}">` +
+          `<a class="mtg-er mtg-event-row" href="/meetings/${encodeURIComponent(m.eventId)}">` +
           `<span class="mtg-er-title">${esc(m.title)}</span>` +
           `<span class="mtg-er-meta">${esc(fmtShortDate(m.startDate, m.endDate))}</span>` +
           `</a>`,
@@ -302,7 +303,7 @@ export function createPublicSsr(deps: SsrDeps) {
         `<article class="landing mtg-archive">` +
           `<header class="mtg-archive-head">` +
           `<div class="eyebrow">HL7 Working Group Meetings, Connectathons &amp; DevDays</div>` +
-          `<h1>Meetings</h1>` +
+          `<h1>Events</h1>` +
           featuredHtml +
           `</header>` +
           `<div class="mtg-archive-list">${rowsHtml}</div>` +

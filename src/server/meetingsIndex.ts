@@ -107,34 +107,85 @@ export function createMeetingsIndexService(deps: MeetingsIndexDeps) {
   };
 
   async function loadPayload(headers: Headers): Promise<Loaded> {
-    const [bundleRes, countsRes] = await Promise.all([
-      deps.fhirProxy(new Request(`${deps.publicOrigin}/fhir/${MEETINGS_QUERY}`, { headers })),
-      deps.fhirProxy(new Request(`${deps.publicOrigin}/fhir/Basic/$meeting-counts`, { headers })).catch(() => undefined),
-    ]);
-    if (!bundleRes.ok) {
-      throw new StatusError(`Meetings query failed (${bundleRes.status})`, bundleRes.status);
-    }
-    const bundle = (await bundleRes.json()) as { entry?: Array<{ resource?: any }> };
+    const countsPromise = deps
+      .fhirProxy(new Request(`${deps.publicOrigin}/fhir/Basic/$meeting-counts`, { headers }))
+      .catch(() => undefined);
     const venues = new Map<string, VenueLocation>();
     const meetings: MeetingEvent[] = [];
-    for (const e of bundle.entry ?? []) {
-      const r = e?.resource;
-      if (!r) continue;
-      if (r.resourceType === "Location") {
-        const v = fromVenueLocation(r);
-        if (v) venues.set(v.id, v);
-      } else if (r.resourceType === "Basic") {
-        const m = fromMeetingBasic(r);
-        if (m) meetings.push(compactMeetingEvent(m));
+    const seenIds = new Set<string>();
+    const seenPaths = new Set<string>();
+    let path: string | undefined = MEETINGS_QUERY;
+    let pagesComplete = true;
+    let expectedTotal: number | undefined;
+    const expectedOrigin = new URL(deps.publicOrigin).origin;
+    while (path) {
+      if (seenPaths.has(path)) {
+        pagesComplete = false;
+        break;
       }
+      seenPaths.add(path);
+      const bundleRes = await deps.fhirProxy(new Request(`${deps.publicOrigin}/fhir/${path}`, { headers }));
+      if (!bundleRes.ok) {
+        throw new StatusError(`Meetings query failed (${bundleRes.status})`, bundleRes.status);
+      }
+      const bundle = (await bundleRes.json()) as {
+        total?: number;
+        entry?: Array<{ resource?: any }>;
+        link?: Array<{ relation?: string; url?: string }>;
+      };
+      if (typeof bundle.total === "number" && Number.isFinite(bundle.total)) {
+        expectedTotal = expectedTotal === undefined ? bundle.total : Math.max(expectedTotal, bundle.total);
+      }
+      for (const e of bundle.entry ?? []) {
+        const r = e?.resource;
+        if (!r) continue;
+        if (r.resourceType === "Location") {
+          const v = fromVenueLocation(r);
+          if (v) venues.set(v.id, v);
+        } else if (r.resourceType === "Basic") {
+          const m = fromMeetingBasic(r);
+          if (m && !seenIds.has(m.id)) {
+            seenIds.add(m.id);
+            meetings.push(compactMeetingEvent(m));
+          }
+        }
+      }
+      const nextLink = bundle.link?.find((l) => l.relation === "next");
+      if (!nextLink) {
+        if (expectedTotal !== undefined && meetings.length < expectedTotal) pagesComplete = false;
+        break;
+      }
+      if (typeof nextLink.url !== "string" || !nextLink.url.trim()) {
+        pagesComplete = false;
+        break;
+      }
+      let link: URL;
+      try {
+        link = new URL(nextLink.url, deps.publicOrigin + "/fhir/");
+      } catch {
+        pagesComplete = false;
+        break;
+      }
+      if (link.origin !== expectedOrigin || !(link.pathname === "/fhir" || link.pathname.startsWith("/fhir/"))) {
+        pagesComplete = false;
+        break;
+      }
+      const rel = link.pathname.replace(/^\/fhir\/?/, "");
+      const nextPath = rel + link.search;
+      if (!nextPath || !link.search) {
+        pagesComplete = false;
+        break;
+      }
+      path = nextPath;
     }
     const entries = meetings.map((meeting) => ({
       meeting,
       venue: meeting.venueLocationId ? venues.get(meeting.venueLocationId) : undefined,
     }));
+    const countsRes = await countsPromise;
     const counted = countsRes?.ok ? countsOf(await countsRes.json().catch(() => undefined)) : undefined;
     // Without counts, only a server that doesn't have the operation has nothing more to give.
-    const complete = counted !== undefined || NO_OPERATION.has(countsRes?.status ?? 0);
+    const complete = pagesComplete && (counted !== undefined || NO_OPERATION.has(countsRes?.status ?? 0));
     return { payload: { entries, counts: counted ?? {} }, complete };
   }
 

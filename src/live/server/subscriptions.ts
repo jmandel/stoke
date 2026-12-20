@@ -163,6 +163,13 @@ function postPinned(
       if (opts && opts.all) cb(null, [{ address: resolved.address, family: resolved.family }]);
       else cb(null, resolved.address, resolved.family);
     };
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadline);
+      fn();
+    };
     const req = reqFn(
       {
         protocol: url.protocol,
@@ -176,16 +183,22 @@ function postPinned(
         timeout: timeoutMs,
       } as any,
       (res) => {
-        res.resume();
-        res.on("end", () => resolve(res.statusCode ?? 0));
+        const status = res.statusCode ?? 0;
+        res.destroy();
+        finish(() => resolve(status));
       },
     );
-    req.on("timeout", () => {
+    const timeoutErr = () => {
       const err = new Error("TimeoutError");
       err.name = "TimeoutError";
-      req.destroy(err);
-    });
-    req.on("error", reject);
+      return err;
+    };
+    // Total wall-clock deadline (defeats trickling 1-byte-per-500ms responses that reset idle timeout).
+    const deadline = setTimeout(() => req.destroy(timeoutErr()), timeoutMs);
+    (deadline as any).unref?.();
+    req.on("timeout", () => req.destroy(timeoutErr()));
+    req.on("error", (err) => finish(() => reject(err)));
+    req.on("close", () => finish(() => reject(new Error("Connection closed"))));
     req.end(payload);
   });
 }
@@ -193,6 +206,10 @@ function postPinned(
 export type Channel = "sse" | "rest-hook";
 export type Content = "empty" | "id-only" | "full-resource";
 export interface LivePrincipal { practitioner?: string; method?: string; tokenId?: string; scope?: string; ip?: string }
+
+const MAX_REST_HOOK_QUEUE = 256;
+const HANDSHAKE_WINDOW_MS = 60_000;
+const MAX_HANDSHAKES_PER_OWNER = 20;
 
 export interface Sub {
   id: string; version?: string; raw: any;
@@ -206,7 +223,9 @@ export interface Sub {
   // runtime (this process)
   count: number; recent: number[];
   streams: number; tabIdleSince?: number;
-  failures: number; queue: BusEvent[]; sending: boolean; retryAt?: number;
+  failures: number; queue: BusEvent[]; inFlight?: Set<BusEvent>; sending: boolean; retryAt?: number;
+  retryTimer?: ReturnType<typeof setTimeout>;
+  dead?: boolean;
 }
 
 type Deny = (status: number, message: string, code?: string) => Error;
@@ -214,8 +233,12 @@ interface Deps {
   upstream: string; publicUrl: string; production: boolean; pepper: string;
   facts: ReturnType<typeof factsBuilder>;
   deny: Deny;
-  /** Is the agent token (Basic id) still active? */
+  /** Is the agent token (Basic id) still active? Rejects on transient lookup errors. */
   tokenActive: (tokenId: string) => Promise<boolean>;
+  /** Optional check that a practitioner owner is still active. Rejects on transient errors. */
+  practitionerActive?: (id: string) => Promise<boolean>;
+  /** Optional write-access check for writeOnly topics (e.g. doc-update). */
+  mayWriteDoc?: (p: LivePrincipal, doc: string, structuredPages: boolean) => Promise<string | undefined>;
   bus: Bus;
   /** Delays between rest-hook retries (tests shorten them). */
   retryMs?: number[];
@@ -258,7 +281,29 @@ export function subscriptions(d: Deps) {
   const base = `${d.publicUrl}/fhir`;
   const streamUrl = `${base}/$stream`;
   const subs = new Map<string, Sub>();
+  const subLocks = new Map<string, Promise<unknown>>();
+  const handshakeLog = new Map<string, number[]>();
   const headerStore = d.headerStore ?? memoryHeaderStore();
+  function withSubLock<T>(id: string, fn: () => Promise<T>): Promise<T> {
+    const prev = subLocks.get(id) ?? Promise.resolve();
+    const next = prev.catch(() => {}).then(fn);
+    const tail = next.then(() => {}, () => {});
+    subLocks.set(id, tail);
+    void tail.finally(() => { if (subLocks.get(id) === tail) subLocks.delete(id); });
+    return next;
+  }
+  function checkHandshakeRate(owner: string): boolean {
+    const now = Date.now();
+    const cutoff = now - HANDSHAKE_WINDOW_MS;
+    const hits = (handshakeLog.get(owner) ?? []).filter((t) => t > cutoff);
+    if (hits.length >= MAX_HANDSHAKES_PER_OWNER) {
+      handshakeLog.set(owner, hits);
+      return false;
+    }
+    hits.push(now);
+    handshakeLog.set(owner, hits);
+    return true;
+  }
   const clientHash = (ip?: string) => createHmac("sha256", d.pepper).update(`client:${ip ?? "?"}`).digest("base64url").slice(0, 22);
   const loopbackAllowed = () => d.allowLoopback === true || process.env.STOKE_ALLOW_LOOPBACK_WEBHOOKS === "1";
 
@@ -350,16 +395,31 @@ export function subscriptions(d: Deps) {
     };
   }
   const stripWild = (fs: Filters): Filters => Object.fromEntries(Object.entries(fs).filter(([, v]) => !v.includes("*")));
+  function retireSub(old: Sub) {
+    old.dead = true;
+    if (old.retryTimer) { clearTimeout(old.retryTimer); old.retryTimer = undefined; }
+    unindexSub(old);
+  }
   /** Store a freshly parsed Subscription, carrying over what this process knows about the previous version. */
   const keep = (s: Sub, prev?: Sub) => {
-    if (prev) {
-      unindexSub(prev);
-      s.count = prev.count; s.recent = prev.recent; s.streams = prev.streams;
-      if (prev.status === s.status) { s.failures = prev.failures; s.retryAt = prev.retryAt; s.queue = prev.queue; }
+    const existing = subs.get(s.id);
+    const prior = existing ?? prev;
+    if (existing) retireSub(existing);
+    if (prev && prev !== existing) retireSub(prev);
+    if (prior) {
+      s.count = prior.count; s.recent = prior.recent; s.streams = prior.streams;
+      if (prior.status === s.status && s.status === "active") {
+        s.failures = prior.failures;
+        s.retryAt = prior.retryAt;
+        const pending = prior.inFlight?.size ? prior.queue.filter((e) => !prior.inFlight!.has(e)) : prior.queue;
+        s.queue = pending.slice(-MAX_REST_HOOK_QUEUE);
+      }
+      prior.queue = [];
     }
     if (s.memory && !s.streams && isTab(s.raw)) s.tabIdleSince = Date.now();
     subs.set(s.id, s);
     indexSub(s);
+    if (s.channel === "rest-hook" && s.status === "active" && s.queue.length) pump(s);
     return s;
   };
 
@@ -570,6 +630,14 @@ export function subscriptions(d: Deps) {
       if (def.writeOnly) throw deny(401, `${topic} needs an account that may write the doc`, "login");
       end = Math.min(end ?? now + END_TAB, now + END_TAB);
     }
+    if (def.writeOnly && d.mayWriteDoc) {
+      const docs = real.doc ?? [];
+      if (!docs.length) throw deny(422, `${topic} requires a doc filter`, "invalid");
+      for (const doc of docs) {
+        const why = await d.mayWriteDoc(p, doc, true);
+        if (why) throw deny(403, why);
+      }
+    }
     if (p.method === "token") {
       const why = await scopeRefusal(p.scope, topic, real);
       if (why) throw deny(403, why);
@@ -628,9 +696,17 @@ export function subscriptions(d: Deps) {
       },
     };
     if (channel === "rest-hook" && wanted === "active" && (!cur || cur.status !== "active" || cur.endpoint !== out.channel.endpoint)) {
+      if (p.practitioner && !checkHandshakeRate(p.practitioner)) {
+        throw deny(429, "Too many rest-hook handshake attempts; retry shortly", "throttled");
+      }
       const probe = parse({ ...out, id: cur?.id ?? "pending" }, resolvedHeaders)!;
       const why = await post(probe, notificationBundle({ base, subscription: cur?.id ?? "pending", topic: out.criteria, status: "requested", type: "handshake" }));
-      if (why) throw deny(422, `The rest-hook handshake to ${out.channel.endpoint} failed (${why}); nothing was stored`, "invalid");
+      if (why) {
+        const safeWhy = /^(HTTP \d{3}|no answer in \d+ s|host is not a public address|channel\.endpoint |Outbound webhooks )/.test(why)
+          ? why
+          : "endpoint could not be reached";
+        throw deny(422, `The rest-hook handshake to ${out.channel.endpoint} failed (${safeWhy}); nothing was stored`, "invalid");
+      }
     }
     return { resource: out, headers: resolvedHeaders };
   }
@@ -642,6 +718,10 @@ export function subscriptions(d: Deps) {
 
   /** One Subscription write through the proxy: POST Subscription, PUT or DELETE Subscription/<id>. */
   async function write(method: string, id: string | undefined, body: any, p: LivePrincipal, ifMatch?: string): Promise<{ status: number; body: any; etag?: string; location?: string }> {
+    const run = async () => writeUnlocked(method, id, body, p, ifMatch);
+    return id ? withSubLock(id, run) : run();
+  }
+  async function writeUnlocked(method: string, id: string | undefined, body: any, p: LivePrincipal, ifMatch?: string): Promise<{ status: number; body: any; etag?: string; location?: string }> {
     const cur = id ? subs.get(id) ?? (await fetchSub(id)) : undefined;
     if (id && !cur) {
       const r = await hapi("GET", `Subscription/${id}`);
@@ -693,7 +773,10 @@ export function subscriptions(d: Deps) {
   }
   function forget(id: string) {
     const s = subs.get(id);
-    if (s) unindexSub(s);
+    if (s) {
+      retireSub(s);
+      s.queue = [];
+    }
     subs.delete(id);
     if (s) for (const fn of closers) fn(id);
   }
@@ -702,16 +785,20 @@ export function subscriptions(d: Deps) {
 
   /** Server-side status change (renewal, suspension, sweep). */
   async function setStored(s: Sub, patch: Record<string, any>) {
-    if (s.memory) {
+    await withSubLock(s.id, async () => {
       if (subs.get(s.id) !== s) return;
-      const n = parse(memoryResource({ ...s.raw, ...patch }, s.id, Number(s.version ?? 0) + 1), s.headers);
-      if (n) { n.memory = true; keep(n, s); }
-      return;
-    }
-    const cur = await hapi("GET", `Subscription/${s.id}`);
-    if (!cur.ok) { if (cur.status === 404 || cur.status === 410) forget(s.id); return; }
-    const r = await hapi("PUT", `Subscription/${s.id}`, { ...cur.json, ...patch });
-    if (r.ok) { const n = parse(r.json, s.headers); if (n) keep(n, s); }
+      if (s.memory) {
+        const n = parse(memoryResource({ ...s.raw, ...patch }, s.id, Number(s.version ?? 0) + 1), s.headers);
+        if (n) { n.memory = true; keep(n, s); }
+        return;
+      }
+      const cur = await hapi("GET", `Subscription/${s.id}`);
+      if (subs.get(s.id) !== s) return;
+      if (!cur.ok) { if (cur.status === 404 || cur.status === 410) forget(s.id); return; }
+      const r = await hapi("PUT", `Subscription/${s.id}`, { ...cur.json, ...patch });
+      if (subs.get(s.id) !== s) return;
+      if (r.ok) { const n = parse(r.json, s.headers); if (n) keep(n, s); }
+    });
   }
 
   // ---------- indexed O(matching) dispatch ----------
@@ -794,7 +881,11 @@ export function subscriptions(d: Deps) {
       s.count++;
       s.recent.push(e.seq);
       if (s.recent.length > RECENT_PER_SUB) s.recent.splice(0, s.recent.length - RECENT_PER_SUB);
-      if (s.channel === "rest-hook" && s.status === "active" && e.kind !== "message") { s.queue.push(e); pump(s); }
+      if (s.channel === "rest-hook" && s.status === "active" && e.kind !== "message") {
+        if (s.queue.length >= MAX_REST_HOOK_QUEUE) s.queue.shift();
+        s.queue.push(e);
+        pump(s);
+      }
     }
   });
 
@@ -821,20 +912,71 @@ export function subscriptions(d: Deps) {
       return e?.name === "TimeoutError" ? `no answer in ${s.timeout} s` : String(e?.message ?? e);
     }
   }
+  function schedulePump(s: Sub, delayMs: number) {
+    if (s.dead || subs.get(s.id) !== s || s.status !== "active" || s.retryTimer) return;
+    s.retryTimer = setTimeout(() => {
+      s.retryTimer = undefined;
+      pump(s);
+    }, Math.max(0, delayMs));
+    (s.retryTimer as any).unref?.();
+  }
+  /** Check whether a subscription's credentials (token or owner) are confirmed inactive vs active vs transiently unavailable. */
+  async function credentialState(s: Sub): Promise<"active" | "inactive" | "transient"> {
+    try {
+      if (s.token) {
+        return (await d.tokenActive(s.token)) ? "active" : "inactive";
+      }
+      if (s.owner && d.practitionerActive) {
+        return (await d.practitionerActive(s.owner)) ? "active" : "inactive";
+      }
+      return "active";
+    } catch {
+      return "transient";
+    }
+  }
   async function pump(s: Sub) {
-    if (s.sending || !s.queue.length) return;
-    if (s.retryAt && s.retryAt > Date.now()) { setTimeout(() => pump(s), s.retryAt - Date.now()); return; }
+    if (s.dead || subs.get(s.id) !== s || s.status !== "active" || s.sending || !s.queue.length) return;
+    if (s.retryAt && s.retryAt > Date.now()) { schedulePump(s, s.retryAt - Date.now()); return; }
     s.sending = true;
     try {
-      if (s.token && !(await d.tokenActive(s.token))) {
+      const cred = await credentialState(s);
+      if (cred === "inactive") {
         s.queue = [];
-        await setStored(s, { status: "off", error: undefined, reason: `${s.raw.reason ?? ""} (stopped: its agent token is no longer active)`.trim() });
+        if (!s.dead && subs.get(s.id) === s) {
+          const whyOff = s.token ? "its agent token is no longer active" : "its owner account is no longer active";
+          await setStored(s, { status: "off", error: undefined, reason: `${s.raw.reason ?? ""} (stopped: ${whyOff})`.trim() });
+        }
         return;
       }
+      if (cred === "transient") {
+        const delays = d.retryMs ?? RETRY_MS;
+        s.retryAt = Date.now() + delays[0];
+        return;
+      }
+      if (s.dead || subs.get(s.id) !== s || s.status !== "active") return;
       const batch = s.queue.slice(0, s.maxCount);
+      if (!batch.length) return;
+      const sent = new Set(batch);
+      s.inFlight = sent;
       const why = await post(s, bundleFor(s, batch));
+      s.inFlight = undefined;
+      if (s.dead || subs.get(s.id) !== s || s.status !== "active") {
+        // If this subscription was superseded by a PUT while a delivery was in flight and delivery failed,
+        // transfer the undelivered batch back to the replacement subscription so no events are lost.
+        if (why) {
+          const cur = subs.get(s.id);
+          if (cur && cur !== s && cur.status === "active" && cur.channel === "rest-hook") {
+            const existing = new Set(cur.queue);
+            const requeue = batch.filter((e) => !existing.has(e));
+            cur.queue = [...requeue, ...cur.queue].slice(-MAX_REST_HOOK_QUEUE);
+            schedulePump(cur, Math.max(0, (cur.retryAt ?? 0) - Date.now()));
+          }
+        }
+        return;
+      }
       if (!why) {
-        s.queue.splice(0, batch.length);
+        // Remove only the exact delivered events so queue overflow during delivery cannot drop undelivered items.
+        s.queue = s.queue.filter((e) => !sent.has(e));
         s.failures = 0; s.retryAt = undefined;
       } else {
         s.failures++;
@@ -848,8 +990,11 @@ export function subscriptions(d: Deps) {
         s.retryAt = Date.now() + delays[Math.min(s.failures - 1, delays.length - 1)];
       }
     } finally {
+      s.inFlight = undefined;
       s.sending = false;
-      if (s.queue.length && s.status === "active") setTimeout(() => pump(s), Math.max(0, (s.retryAt ?? 0) - Date.now()));
+      if (!s.dead && subs.get(s.id) === s && s.queue.length && s.status === "active") {
+        schedulePump(s, Math.max(0, (s.retryAt ?? 0) - Date.now()));
+      }
     }
   }
 
@@ -861,22 +1006,51 @@ export function subscriptions(d: Deps) {
   }
   function renew(s: Sub) {
     if (s.channel !== "sse" || !s.end || s.end - Date.now() > RENEW_BEFORE) return;
+    if (s.token || (s.owner && d.practitionerActive)) {
+      void credentialState(s).then((state) => {
+        if (subs.get(s.id) !== s) return;
+        if (state === "inactive") { forget(s.id); return; }
+        if (state === "transient") return;
+        setStored(s, { end: new Date(Date.now() + END_TAB).toISOString() }).catch(() => {});
+      });
+      return;
+    }
     setStored(s, { end: new Date(Date.now() + END_TAB).toISOString() }).catch(() => {});
   }
   async function sweep() {
     const now = Date.now();
     for (const [k, binding] of bindings) if (binding.until <= now) bindings.delete(k);
+    for (const [owner, hits] of handshakeLog) {
+      const kept = hits.filter((t) => t > now - HANDSHAKE_WINDOW_MS);
+      if (kept.length) handshakeLog.set(owner, kept); else handshakeLog.delete(owner);
+    }
     for (const s of [...subs.values()]) {
       if (subs.get(s.id) !== s) continue;
+      if (s.token || (s.owner && d.practitionerActive)) {
+        const state = await credentialState(s);
+        if (subs.get(s.id) !== s) continue;
+        if (state === "inactive") {
+          const whyOff = s.token ? "its agent token is no longer active" : "its owner account is no longer active";
+          if (!s.memory) await setStored(s, { status: "off", reason: `${s.raw.reason ?? ""} (stopped: ${whyOff})`.trim() }).catch(() => {});
+          forget(s.id);
+          continue;
+        }
+        if (state === "transient") continue;
+      }
       if (abandoned(s, now)) { forget(s.id); continue; }
       if (s.streams > 0) { renew(s); continue; }
       if (s.end && s.end < now) {
-        if (s.memory) { forget(s.id); continue; }
-        const r = await hapi("DELETE", `Subscription/${s.id}`).catch(() => undefined);
-        if (r?.ok || r?.status === 404 || r?.status === 410) {
-          if (s.owner) await headerStore.delete(s.id, s.owner).catch(() => {});
-          forget(s.id);
-        }
+        await withSubLock(s.id, async () => {
+          const cur = subs.get(s.id);
+          if (cur !== s || cur.streams > 0 || !(cur.end && cur.end < Date.now())) return;
+          if (cur.memory) { forget(cur.id); return; }
+          const r = await hapi("DELETE", `Subscription/${cur.id}`).catch(() => undefined);
+          if (subs.get(s.id) !== s) return;
+          if (r?.ok || r?.status === 404 || r?.status === 410) {
+            if (cur.owner) await headerStore.delete(cur.id, cur.owner).catch(() => {});
+            forget(cur.id);
+          }
+        });
       }
     }
   }

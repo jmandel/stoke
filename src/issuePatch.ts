@@ -112,14 +112,29 @@ const linkPath = (l: IssueLink) => `Task.extension.where(url = ${fpString(EXT.li
 const sameLink = (a: IssueLink, b: IssueLink) => a.type === b.type && linkRef(a.target) === linkRef(b.target);
 
 /** `fields`: the custom fields whose values changed, with their new values (a field is replaced whole). */
-export interface SetChange { addLabels: string[]; removeLabels: string[]; addLinks: IssueLink[]; removeLinks: IssueLink[]; fields?: Record<string, string[]> }
+export interface SetChange {
+  addLabels: string[];
+  removeLabels: string[];
+  addLinks: IssueLink[];
+  removeLinks: IssueLink[];
+  fields?: Record<string, string[]>;
+  /** Existing values per changed custom field (so multi-valued fields are deleted one-by-one without multi-match error). */
+  removeFields?: Record<string, string[]>;
+}
 export function setChanges(seen: Issue, next: Issue): SetChange {
   const fields: Record<string, string[]> = {};
+  const removeFields: Record<string, string[]> = {};
   for (const k of new Set([...Object.keys(seen.fields ?? {}), ...Object.keys(next.fields ?? {})])) {
-    if (JSON.stringify(seen.fields?.[k] ?? []) !== JSON.stringify(next.fields?.[k] ?? [])) fields[k] = next.fields?.[k] ?? [];
+    const prev = seen.fields?.[k] ?? [];
+    const cur = next.fields?.[k] ?? [];
+    if (JSON.stringify(prev) !== JSON.stringify(cur)) {
+      fields[k] = cur;
+      removeFields[k] = prev;
+    }
   }
   return {
     fields,
+    removeFields,
     addLabels: next.labels.filter((l) => !seen.labels.includes(l)),
     removeLabels: seen.labels.filter((l) => !next.labels.includes(l)),
     addLinks: next.links.filter((l) => !seen.links.some((x) => sameLink(x, l))),
@@ -135,7 +150,12 @@ const fieldPath = (key: string) => `Task.extension.where(url = ${fpString(EXT.is
 export function setOps(c: SetChange, tr?: Tracker): any[] {
   const fieldOps = Object.entries(c.fields ?? {}).flatMap(([k, vs]) => {
     const def = tr?.fields.find((f) => f.key === k) ?? { key: k, type: "text" as const };
-    return [fpOp("delete", fieldPath(k)), ...vs.filter((v) => v.trim()).map((v) => fpOp("add", "Task", { name: "extension", parts: extensionParts(fieldExtension(def, v)) }))];
+    if (!c.removeFields || !(k in c.removeFields)) {
+      throw new Error(`setOps requires removeFields["${k}"] (use setChanges(seen, next)) so multi-valued fields are replaced losslessly`);
+    }
+    const existingCount = c.removeFields[k].length;
+    const deletes = Array.from({ length: existingCount }, () => fpOp("delete", `${fieldPath(k)}.first()`));
+    return [...deletes, ...vs.filter((v) => v.trim()).map((v) => fpOp("add", "Task", { name: "extension", parts: extensionParts(fieldExtension(def, v)) }))];
   });
   return [
     ...fieldOps,

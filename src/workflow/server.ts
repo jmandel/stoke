@@ -652,6 +652,12 @@ export function workflowServer(d: WfDeps) {
     if (community) draftAsTask.meta = { profile: [COMMUNITY.issue] };
     const ctx = await launchContext(draftAsTask, who, space);
     const r = applyTransition({ tracker: tr, transition: t, q, qr, draft: base, ctx, who, now, waiveRequired: p.method === "import" });
+    if (r.issue.assignee && !community && p.method !== "import" && (tr.key === "FHIR" || tr.key === "CDA")) {
+      const access = await authorityFor(space.id, d.read);
+      if (!permitted(access, who, "assign-group")) {
+        throw d.deny(403, "Only a co-chair of the responsible group or an issue administrator can assign an issue on creation.");
+      }
+    }
     // A type no form offers (a form request, made by the app) comes from the draft.
     if (draft && draftTask.code && tr.types.some((x) => x.code === draft.type && !x.pickable)) r.issue.type = draft.type;
     if (r.errors.length) return json(outcomeOf(r.errors), r.status);

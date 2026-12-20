@@ -27,7 +27,7 @@ export function Bulk(props: BulkProps) {
   const warning = complete?.some((i) => !trackers.some((t) => t.id === i.tracker)) ? "A selected tracker is unavailable." : undefined;
   if (complete?.length && !warning) return <BulkEditor {...props} items={complete} />;
   return (
-    <Sheet title={"Review " + items.length + " issues"} close={close} width={580}>
+    <Sheet title={`Review ${items.length} ${items.length === 1 ? "issue" : "issues"}`} close={close} width={580}>
       {warning ? <p>{warning}</p> : error ? <p role="alert">{error}</p> : <p role="status">Loading selected revisions…</p>}
     </Sheet>
   );
@@ -94,7 +94,7 @@ function BulkEditor({ items, close, finish }: BulkProps) {
     mode === "assignee" ? person?.name || "Unassigned" : mode === "priority" ? PRIORITIES.find((p) => p.id === value)?.name : value;
   if (batch && review) return <BatchTransition key={d.me} items={items} move={move} close={() => inspect(false)} finish={finish} />;
   return (
-    <Sheet className="iq-filter-sheet" title={"Review " + items.length + " issues"} close={() => !busy && close()} width={580}>
+    <Sheet className="iq-filter-sheet" title={`Review ${items.length} ${items.length === 1 ? "issue" : "issues"}`} close={() => !busy && close()} width={580}>
       <div className="iq-editor">
         {review ? (
           <p>
@@ -151,8 +151,8 @@ function BulkEditor({ items, close, finish }: BulkProps) {
         )}
         {!!blocked.length && (
           <p role="alert">
-            Your current role does not allow this action on {blocked.map((i) => i.key).join(", ")}. The server checks each issue again
-            at submission.
+            Your current role does not allow this action on {blocked.map((i) => i.key).join(", ")}
+            {blocked.length < items.length ? " (they will be skipped in review)" : ""}. The server checks each issue again at submission.
           </p>
         )}
         <div className="iq-list">
@@ -176,7 +176,7 @@ function BulkEditor({ items, close, finish }: BulkProps) {
               </button>
             </>
           ) : (
-            <button className="button primary" disabled={!d.me || (batch ? !!blocked.length : !ready)} onClick={() => inspect(true)}>
+            <button className="button primary" disabled={!d.me || (batch ? blocked.length === items.length : !ready)} onClick={() => inspect(true)}>
               {batch ? "Review forms" : "Preview edit"}
             </button>
           )}

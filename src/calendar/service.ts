@@ -7,7 +7,7 @@ import { administrators } from "../workflow/access";
 import { createStore, readAgenda, readSchedule, type AppointmentScan, type AgendaScan } from "./store";
 import { manage } from "./manage";
 import { callScope, fromAppointment, toAppointment } from "./model";
-import { matches } from "./filter";
+import { compileMatcher } from "./filter";
 import { ical } from "./ical";
 import {
   accountPreferences,
@@ -312,9 +312,8 @@ export function calendarService(d: Dependencies) {
       if (!view) throw missing;
       const cutoff = Date.now() - 90 * 86400000;
       // Date-windowed indexed feed lookup (never scans all Appointments across all years).
-      const rows = (await store.feed(cutoff)).filter((c) =>
-        matches(c, view.filter, state)
-      );
+      const matchFeed = compileMatcher(view.filter, state);
+      const rows = (await store.feed(cutoff)).filter(matchFeed);
       return file(rows, base, view.name);
     }
 
@@ -345,11 +344,14 @@ export function calendarService(d: Dependencies) {
           .filter((c) => c.isTemplate && auth.visible(c))
           .map((c) => [c.id, c.rule && { ...c.rule, anchor: c.start }])
       );
-      const space = url.searchParams.get("space")?.trim().toUpperCase().split(",");
-      const q = url.searchParams.get("q")?.trim();
-      const owners = space
-        ? auth.owners.filter((o) => o.space && space.includes(o.space.toUpperCase())).map((o) => o.id)
+      const spaceSet = url.searchParams.get("space")
+        ? new Set(url.searchParams.get("space")!.trim().toUpperCase().split(","))
         : undefined;
+      const q = url.searchParams.get("q")?.trim();
+      const owners = spaceSet
+        ? auth.owners.filter((o) => o.space && spaceSet.has(o.space.toUpperCase())).map((o) => o.id)
+        : undefined;
+      const matchFilter = q || owners ? compileMatcher({ q, owners }, state) : undefined;
       const rows = calls
         .filter((c) => {
           if (c.isTemplate) return false;
@@ -360,7 +362,7 @@ export function calendarService(d: Dependencies) {
             (ms >= from || ms + c.minutes * 60000 > from) &&
             auth.visible(c) &&
             (!owners || owners.length > 0) &&
-            ((!q && !owners) || matches(c, { q, owners }, state))
+            (!matchFilter || matchFilter(c))
           );
         })
         .map((c) => ({

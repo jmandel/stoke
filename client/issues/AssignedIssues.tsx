@@ -94,7 +94,7 @@ function Queue({ unit, homeKey }: { unit: string; homeKey: string }) {
       </div>
       {error ? (
         <p role="alert">Couldn’t load assigned issues. <button className="button small" onClick={restart}>Reload issues</button></p>
-      ) : !data ? <p role="status">Loading assigned issues…</p> :
+      ) : !data ? <p role="status" className="assigned-loading">Loading assigned issues…</p> :
         !rows?.length ? <p role="status">No visible open issues are assigned to this group.</p> :
         <>
           <p className="muted">On this page · {[...counts].map(([status, count]) => status + " (" + count + ")").join(" · ")}</p>

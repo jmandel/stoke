@@ -255,7 +255,9 @@ export function IssueComments({ issue, visible, comments }: { issue: Issue; visi
   return (
     <>
       {me ? <Composer key={me + ":" + target} target={target} /> : (
-        <button className="button small" onClick={() => void identify()}>Choose account to comment</button>
+        <div className="iq-comment-signin">
+          <button className="button small" onClick={() => void identify()}>Choose account to comment</button>
+        </div>
       )}
       {error && <p role="alert">{error}</p>}
       {comment && data && !found && <p role="status">This comment is unavailable.</p>}

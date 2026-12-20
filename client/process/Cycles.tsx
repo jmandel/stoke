@@ -500,8 +500,14 @@ export function Cycles() {
                         <div className="cycle-no-seat">
                           <span className="muted">Voting appointment required</span>
                           <small className="muted">
-                            Ask your organization representative for a voting seat, or{" "}
-                            <a href="#organization-seats">check organization seats</a> below.
+                            {me ? (
+                              <>
+                                Ask your organization representative for a voting seat, or{" "}
+                                <a href="#organization-seats">check organization seats</a> below.
+                              </>
+                            ) : (
+                              "Sign in to check your organization's voting seats."
+                            )}
                           </small>
                         </div>
                       )

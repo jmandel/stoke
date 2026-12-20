@@ -614,3 +614,98 @@ export async function checkAppointmentReplacement(tx: TransactionSQL, actor: str
       and v.body::jsonb->'period'->>'start'<=${end} and v.body::jsonb->'period'->>'end'>=${start} limit 1`;
   allow(!other.length);
 }
+
+export type UnitDecisionGrant = Record<string, { actions: string[]; assigneeInput: boolean }>;
+
+/**
+ * Per-unit (`Organization/<id>`) and per-tracker (`Basic/<trackerId>`) action grants for `practitionerId`,
+ * evaluated from the exact same `authority` scope `PractitionerRole` and `Basic` decision policies
+ * (via `protectedPolicy`) as `authorizeDecision`, so client workflow UI matches server authorization
+ * per tracker, action, and policy mode without cross-tracker leakage.
+ */
+export async function viewerDecisionUnits(
+  db: Pick<TransactionSQL, "unsafe"> & ((strings: TemplateStringsArray, ...values: unknown[]) => Promise<any[]>),
+  practitionerId: string,
+  now = new Date(),
+): Promise<Map<string, UnitDecisionGrant>> {
+  const actor = "Practitioner/" + practitionerId;
+  if (!person.test(actor) || !Number.isFinite(now.getTime())) return new Map();
+  const day = now.toISOString().slice(0, 10);
+  if (!validDay(day)) return new Map();
+  const rows = await db`
+    select r.kind, r.key, r.current_version, v.body
+    from resource r join revision v on v.key = r.key and v.version = r.current_version
+    where r.scope = ${authorityScope} and not r.deleted
+      and (
+        (r.kind = 'PractitionerRole' and v.body::jsonb->'practitioner'->>'reference' = ${actor})
+        or r.kind = 'Basic'
+      )`;
+  const roles: any[] = [];
+  const basicsByTracker = new Map<string, any[]>();
+  for (const row of rows) {
+    let body: any;
+    try { body = head(row); } catch { continue; }
+    if (row.kind === "PractitionerRole") roles.push(body);
+    else if (row.kind === "Basic" && typeof body.subject?.reference === "string") {
+      const list = basicsByTracker.get(body.subject.reference) ?? [];
+      list.push(body);
+      basicsByTracker.set(body.subject.reference, list);
+    }
+  }
+  const heldUnits = new Set<string>();
+  for (const role of roles) {
+    const org = role.organization?.reference;
+    if (typeof org !== "string" || !unit.test(org) || !active(role)) continue;
+    const { start, end } = role.period ?? {};
+    if (!validDay(start) || !validDay(end) || day < start || day > end || !same(role.period, { start, end })) continue;
+    const code = role.code?.[0]?.coding?.[0]?.code;
+    if (
+      (code === "chair" || code === "cochair") &&
+      same(role.code, [{ coding: [{ system: officeSystem, code }] }]) &&
+      same(role.practitioner, { reference: actor }) &&
+      same(role.organization, { reference: org }) &&
+      same(role.extension, [{ url: verifiedUrl, valueBoolean: true }])
+    ) {
+      heldUnits.add(org);
+    }
+  }
+  const grants = new Map<string, Map<string, { actions: Set<string>; assigneeInput: boolean }>>();
+  const touch = (org: string, trackerRef: string) => {
+    let byTracker = grants.get(org);
+    if (!byTracker) grants.set(org, (byTracker = new Map()));
+    let g = byTracker.get(trackerRef);
+    if (!g) byTracker.set(trackerRef, (g = { actions: new Set(), assigneeInput: false }));
+    return g;
+  };
+  for (const [tracker, basics] of basicsByTracker) {
+    const actions = new Set<string>();
+    for (const b of basics) {
+      const code = b.code?.coding?.[0]?.code;
+      if (isTransitionAction(code)) actions.add(code);
+    }
+    for (const action of actions) {
+      let policy: ReturnType<typeof protectedPolicy>;
+      try {
+        policy = protectedPolicy(basics, tracker, action);
+      } catch {
+        continue;
+      }
+      const isEditor = policy.editors.includes(actor);
+      const anyChair = policy.mode === "any-eligible-chair" && policy.eligible.some((u) => heldUnits.has(u));
+      for (const org of policy.eligible) {
+        const g = touch(org, tracker);
+        if (isEditor || anyChair || heldUnits.has(org)) g.actions.add(action);
+        if (policy.allowAssignee && action === "provide-input") g.assigneeInput = true;
+      }
+    }
+  }
+  const out = new Map<string, UnitDecisionGrant>();
+  for (const [org, byTracker] of grants) {
+    const rec: UnitDecisionGrant = {};
+    for (const [trackerRef, g] of byTracker) {
+      rec[trackerRef] = { actions: [...g.actions], assigneeInput: g.assigneeInput };
+    }
+    out.set(org, rec);
+  }
+  return out;
+}

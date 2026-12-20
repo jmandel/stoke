@@ -1429,7 +1429,7 @@ describe.skipIf(!dsn)("Stoke Full-Stack Integration Suite (PG16 + server.ts + 2-
           STOKE_DEMO_BIND: "127.0.0.1",
           STOKE_ENGINE_DSN: dbUrl,
           STOKE_ENGINE_MIXED: "1",
-          SESSION_SECRET: "e2e-gh-secret-0123456789abcdef",
+          SESSION_SECRET: "e2e-gh-secret-0123456789abcdef01",
           GITHUB_CLIENT_ID: "gh-client-id-test",
           GITHUB_CLIENT_SECRET: "gh-client-secret-test",
         },

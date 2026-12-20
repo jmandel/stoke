@@ -272,9 +272,12 @@
  .iq-metadata .iq-responsible a {padding-block:6px;margin-block:-3px}
  .iq-story>.shared-files {margin-block:20px 10px;padding-top:6px}
  .iq-composer textarea.input {display:block;margin-top:6px;font-size:16px}
+ .iq-proposal-buttons {display:flex;flex-wrap:wrap;gap:8px}
+ .iq-proposal-buttons .button {white-space:nowrap}
  .iq-compact {gap:6px}
  .iq-compact .iq-summary {min-width:100%;order:1}
 }
+.iq-comment-signin {margin-top:10px}
 .iq-rail-title>.eyebrow {margin:0}
 .iq-rail-title {margin-bottom:6px}
 .iq-rail a {font-size:12.5px}

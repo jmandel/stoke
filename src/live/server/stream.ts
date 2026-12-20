@@ -49,9 +49,14 @@ export interface StreamOptions {
   maxStreamsGlobal?: number;
   keepaliveMs?: number;
   tickMs?: number;
+  authCheckMs?: number;
   now?: () => number;
   /** Optional instrumentation hook invoked once per shared payload serialization. */
   onSerialize?: (key: string) => void;
+  /** Optional check that a bearer/agent token is still active (closes open streams when revoked/expired). */
+  tokenActive?: (tokenId: string) => Promise<boolean>;
+  /** Optional check that the stream owner is still an active practitioner. */
+  practitionerActive?: (id: string) => Promise<boolean>;
 }
 
 function concatBytes(parts: Uint8Array[]): Uint8Array {
@@ -194,8 +199,11 @@ export function streams(
   const maxStreamsGlobal = opts?.maxStreamsGlobal ?? MAX_STREAMS_GLOBAL;
   const keepaliveMs = opts?.keepaliveMs ?? KEEPALIVE_MS;
   const tickMs = opts?.tickMs ?? TICKER_MS;
+  const authCheckMs = opts?.authCheckMs ?? 30_000;
   const now = opts?.now ?? Date.now;
   const onSerialize = opts?.onSerialize;
+  const tokenActive = opts?.tokenActive;
+  const practitionerActive = opts?.practitionerActive;
 
   const open = new Set<StreamHandle>();
   const perAnonIp = new Map<string, number>();
@@ -327,6 +335,8 @@ export function streams(
     let hbMs = Math.min(...mine.map((s) => s.heartbeat ?? 30)) * 1000;
     let nextHeartbeatAt = now() + hbMs;
     let nextKeepaliveAt = now() + keepaliveMs;
+    let nextAuthCheckAt = now() + authCheckMs;
+    let authChecking = false;
 
     let lastQueued = 0;
     const queued = () => (closed ? 0 : Math.max(0, -(ctl?.desiredSize ?? 0)));
@@ -394,6 +404,34 @@ export function streams(
     };
     const tick = (t: number) => {
       if (closed) return;
+      if (!authChecking && t >= nextAuthCheckAt && (who.tokenId || who.practitioner)) {
+        nextAuthCheckAt = t + authCheckMs;
+        const tokenIds = new Set<string>(who.tokenId ? [who.tokenId] : []);
+        for (const s of current()) if (s.token) tokenIds.add(s.token);
+        if ((tokenActive && tokenIds.size) || (practitionerActive && who.practitioner)) {
+          authChecking = true;
+          void (async () => {
+            try {
+              if (practitionerActive && who.practitioner && !(await practitionerActive(who.practitioner))) {
+                close();
+                return;
+              }
+              if (tokenActive) {
+                for (const tid of tokenIds) {
+                  if (!(await tokenActive(tid))) {
+                    close();
+                    return;
+                  }
+                }
+              }
+            } catch {
+              close();
+            } finally {
+              authChecking = false;
+            }
+          })();
+        }
+      }
       if (t >= nextHeartbeatAt) {
         nextHeartbeatAt = t + hbMs;
         for (const s of current()) {
@@ -456,8 +494,8 @@ export function streams(
         nextHeartbeatAt = t + hbMs;
         nextKeepaliveAt = t + keepaliveMs;
         ensureTicker();
-        // Security #12: subscribe both picked and GitHub sessions to access-invalidation events.
-        if (observe && (who.method === "picked" || who.method === "github") && who.practitioner) {
+        // Security #12: subscribe picked, GitHub, and token sessions to access-invalidation events.
+        if (observe && (who.method === "picked" || who.method === "github" || who.method === "token") && who.practitioner) {
           unobserve = observe(who.practitioner, send);
           if (closed) unobserve();
         }

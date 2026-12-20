@@ -470,7 +470,14 @@ export function docService(d: Deps) {
       throw new DocError(422, "update must be a y-protocols awareness update for exactly one client");
     }
     if (state !== null && (typeof state !== "object" || Array.isArray(state))) throw new DocError(422, "An awareness state is an object (or null when leaving)");
-    if (state) state.user = { ...(typeof state.user === "object" && state.user ? state.user : {}), name, who };
+    if (state) {
+      const rawUser = typeof state.user === "object" && state.user ? state.user : {};
+      const HEX_COLOR = /^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+      const safeUser: Record<string, unknown> = { name, who };
+      if (typeof rawUser.color === "string" && HEX_COLOR.test(rawUser.color)) safeUser.color = rawUser.color;
+      if (typeof rawUser.colorLight === "string" && HEX_COLOR.test(rawUser.colorLight)) safeUser.colorLight = rawUser.colorLight;
+      state.user = safeUser;
+    }
     return { bytes: awarenessUpdate(client, clock, state), left: state === null, client, clock };
   }
 
@@ -496,11 +503,40 @@ export function docService(d: Deps) {
     return (person?.name?.[0]?.text || [person?.name?.[0]?.given?.join(" "), person?.name?.[0]?.family].filter(Boolean).join(" ") || who) as string;
   }
 
+  const MAX_TOTAL_WS_BUFFERED = 32 * 1024 * 1024;
+  const GLOBAL_BP_INTERVAL_MS = 250;
+  let lastGlobalBpCheck = 0;
+  function enforceGlobalWsBackpressure(force = false) {
+    const t = now();
+    if (!force && t - lastGlobalBpCheck < GLOBAL_BP_INTERVAL_MS) return;
+    lastGlobalBpCheck = t;
+    let total = 0;
+    for (const room of sessions.values()) {
+      for (const sock of room.sockets) total += typeof sock.getBufferedAmount === "function" ? sock.getBufferedAmount() : 0;
+    }
+    if (total <= MAX_TOTAL_WS_BUFFERED) return;
+    const ranked = [...sessions.values()]
+      .flatMap((room) => [...room.sockets])
+      .map((sock) => ({ sock, buffered: typeof sock.getBufferedAmount === "function" ? sock.getBufferedAmount() : 0 }))
+      .filter((x) => x.buffered > 0)
+      .sort((a, b) => b.buffered - a.buffered);
+    for (const { sock, buffered } of ranked) {
+      if (total <= MAX_TOTAL_WS_BUFFERED) break;
+      total -= buffered;
+      try { sock.close(1008, "Backpressure limit exceeded"); } catch {}
+    }
+  }
+
   function broadcastWs(s: Session, frame: Uint8Array, except?: ServerWebSocket<DocWsData>) {
+    let high = false;
     for (const sock of s.sockets) {
       if (sock === except) continue;
-      try { sock.send(frame); } catch {}
+      try {
+        sock.send(frame);
+        if (typeof sock.getBufferedAmount === "function" && sock.getBufferedAmount() > 512_000) high = true;
+      } catch {}
     }
+    enforceGlobalWsBackpressure(high);
   }
 
   function broadcast(p: DocPrincipal, m: { doc: string; session: string; lineage: string; source: string }, whoName: string, t: number) {
@@ -645,11 +681,8 @@ export function docService(d: Deps) {
         const status = typeof e?.status === "number" ? e.status : undefined;
         const nonRetryable = status !== undefined && NON_RETRYABLE_STATUSES.has(status);
         if (nonRetryable) {
-          // If another connected socket has a different principal, fall back once before giving up.
-          const other = s.retryAttempts > 0 ? undefined : [...s.sockets].map((ws) => ws.data.principal)
-            .find((p) => p.practitioner !== actor?.practitioner || p.tokenId !== actor?.tokenId);
-          if (other) s.lastActor = other;
-          else s.persistExhausted = true;
+          // Never attribute a refused principal's (e.g. revoked token's) edits to another connected user.
+          s.persistExhausted = true;
         }
         // Transient errors (5xx, DB blip, network) keep retrying at the capped backoff
         // instead of giving up after ~3s and letting sweep() drop dirty edits.
@@ -919,6 +952,9 @@ export function docService(d: Deps) {
             }
             ws.send(encodeWsSync(WS_SYNC_STEP2, diff));
             ws.send(encodeWsSync(WS_SYNC_STEP1, Y.encodeStateVector(s.ydoc)));
+            if (typeof ws.getBufferedAmount === "function" && ws.getBufferedAmount() > 512_000) {
+              enforceGlobalWsBackpressure(true);
+            }
           } catch {
             recordViolation(ws, 422, "Invalid Yjs state vector", 1008);
           }

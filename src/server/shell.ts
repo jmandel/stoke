@@ -47,6 +47,12 @@ export interface ShellServiceDeps {
   fhirProxy: (req: Request) => Promise<Response>;
   /** Cached directory JSON string (all practitioners, public fields only). */
   directoryJson: () => Promise<string>;
+  /** Optional O(1) practitioner lookup sharing the directory cache (avoids per-request JSON.parse). */
+  directoryUser?: (id: string) => Promise<User | undefined>;
+  /** Optional protected Community decision grants per `Organization/<id>` and `Basic/<trackerId>` for the signed-in viewer. */
+  decisionUnits?: (
+    practitionerId: string,
+  ) => Promise<Map<string, Record<string, { actions: string[]; assigneeInput: boolean }>>>;
   /** Capability headers (same set advertised on Practitioner/$directory). */
   features: Record<string, string>;
   /** Resolve signed-in / acting-as identity for the request. */
@@ -139,15 +145,27 @@ export function createShellService(deps: ShellServiceDeps) {
   async function buildPayload(req: Request, meId?: string): Promise<ShellBootstrap> {
     const headers = forwardAuthHeaders(req);
     const restricted = new Set<string>();
-    const [groups, trackerBasics, dirJson] = await Promise.all([
+    const [groups, trackerBasics, meResolved, verifiedUnits] = await Promise.all([
       fetchAllEntries(GROUPS_QUERY, deps.publicOrigin, headers, deps.fhirProxy, (entry) => {
         if (entry.search?.extension?.some((e: any) => e.url === restrictedResult && e.valueBoolean === true)) {
           restricted.add(entry.resource.id);
         }
       }),
       fetchAllEntries(TRACKER_STUBS_QUERY, deps.publicOrigin, headers, deps.fhirProxy),
-      meId ? deps.directoryJson().catch(() => "[]") : Promise.resolve("[]"),
+      meId
+        ? deps.directoryUser
+          ? deps.directoryUser(meId).catch(() => undefined)
+          : deps.directoryJson().then((j) => (JSON.parse(j) as User[]).find((u) => u.id === meId)).catch(() => undefined)
+        : Promise.resolve(undefined),
+      meId && deps.decisionUnits ? deps.decisionUnits(meId).catch(() => undefined) : Promise.resolve(undefined),
     ]);
+
+    // Minimal tracker stubs (id, key, name, workflow/fieldSet refs) — full workflows/fields load lazily via ensureTrackers().
+    const trackers = trackerBasics
+      .filter((b: any) => (b?.code?.coding || []).find((c: any) => c?.system === CS_KIND)?.code === "tracker")
+      .map(basicToTracker)
+      .map((t) => joinTracker(t, undefined, undefined));
+    const trackerKeyByRef = new Map(trackers.map((t) => ["Basic/" + t.id, t.key]));
 
     const byId = new Map(groups.map((g: any) => [g.id, g]));
     const admins = administrators(byId.get(adminGroup));
@@ -157,22 +175,29 @@ export function createShellService(deps: ShellServiceDeps) {
       .map((space) => {
         space.restricted = restricted.has(space.id);
         const roster = byId.get(rosterId(space.id));
-        space.authority = { terms: roster ? termsOf(roster) : [], administrators: admins };
+        const unitGrant = verifiedUnits && space.homeUnit ? verifiedUnits.get("Organization/" + space.homeUnit) : undefined;
+        let verifiedByTracker: Record<string, { actions: string[]; assigneeInput?: boolean }> | undefined;
+        if (verifiedUnits && space.homeUnit) {
+          verifiedByTracker = {};
+          for (const [trackerRef, grant] of Object.entries(unitGrant ?? {})) {
+            const key = trackerKeyByRef.get(trackerRef);
+            if (!key) continue;
+            verifiedByTracker[key] = {
+              actions: grant.actions,
+              ...(grant.assigneeInput ? { assigneeInput: true } : {}),
+            };
+          }
+        }
+        space.authority = {
+          terms: roster ? termsOf(roster) : [],
+          administrators: admins,
+          ...(verifiedByTracker !== undefined ? { verifiedByTracker } : {}),
+        };
         return compactSpace(space);
       })
       .sort((a, b) => a.name.localeCompare(b.name));
 
-    // Minimal tracker stubs (id, key, name, workflow/fieldSet refs) — full workflows/fields load lazily via ensureTrackers().
-    const trackers = trackerBasics
-      .filter((b: any) => (b?.code?.coding || []).find((c: any) => c?.system === CS_KIND)?.code === "tracker")
-      .map(basicToTracker)
-      .map((t) => joinTracker(t, undefined, undefined));
-
-    let me: User | undefined;
-    if (meId) {
-      const users = JSON.parse(dirJson) as User[];
-      me = users.find((u) => u.id === meId);
-    }
+    const me = meResolved;
 
     return { spaces, trackers, ...(me ? { me } : {}) };
   }

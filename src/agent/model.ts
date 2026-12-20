@@ -142,8 +142,11 @@ export function tokenDevice(t: TokenRecord, ownerName: string): any {
 }
 
 export type TokenState = "active" | "expired" | "revoked";
-export const tokenState = (t: Pick<TokenRecord, "expires" | "revoked">, now = Date.now()): TokenState =>
-  t.revoked ? "revoked" : Date.parse(t.expires) <= now ? "expired" : "active";
+export const tokenState = (t: Pick<TokenRecord, "expires" | "revoked">, now = Date.now()): TokenState => {
+  if (t.revoked) return "revoked";
+  const exp = Date.parse(t.expires);
+  return !Number.isFinite(exp) || exp <= now ? "expired" : "active";
+};
 
 /** The agent that wrote a resource version, from the proxy's agent-via stamp. */
 export function viaOf(r: any): { device: string; label: string } | undefined {

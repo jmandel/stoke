@@ -8,3 +8,6 @@
 .iq-batch .iq-line {
   flex-wrap: wrap;
 }
+.iq-batch .iq-line > .iq-spacer {
+  min-width: min(100%, 220px);
+}

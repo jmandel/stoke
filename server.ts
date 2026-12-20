@@ -65,7 +65,11 @@ const publicBase = () => origins.getStore() ?? PUBLIC_URL;
 
 const GH_ID = process.env.GITHUB_CLIENT_ID;
 const GH_SECRET = process.env.GITHUB_CLIENT_SECRET;
-const SECRET = process.env.SESSION_SECRET ?? randomBytes(32).toString("hex");
+const rawSessionSecret = process.env.SESSION_SECRET;
+if (rawSessionSecret !== undefined && rawSessionSecret.trim().length < 32) {
+  throw new Error("SESSION_SECRET must be at least 32 non-whitespace characters when set");
+}
+const SECRET = rawSessionSecret?.trim() || randomBytes(32).toString("hex");
 const githubEnabled = Boolean(GH_ID && GH_SECRET);
 const demoMode = process.env.STOKE_DEMO === "1";
 
@@ -314,19 +318,36 @@ liveRef = liveEvents({
   read: (path: string) => readCached(path),
   deny: (status, message, code) => new Denied(status, message, code),
   tokenActive: async (id) => {
+    let rec: ReturnType<typeof basicToToken> | undefined;
     if (pgTokenStore) {
-      const rec = await pgTokenStore.get(id).catch(() => undefined);
-      if (rec) return tokenState(rec) === "active";
+      // Let transient PG errors throw so callers distinguish lookup failure from revocation.
+      rec = await pgTokenStore.get(id);
     }
-    const b = await read(`Basic/${id}`);
-    return Boolean(b && isTokenBasic(b) && tokenState(basicToToken(b)) === "active");
+    if (!rec) {
+      const r = await store.fetch(`Basic/${id}`, { headers: { accept: "application/fhir+json", "cache-control": "no-cache" } });
+      if (r.status === 404 || r.status === 410) return false;
+      if (!r.ok) throw new Error(`token lookup failed (${r.status})`);
+      const b = await r.json();
+      if (b && isTokenBasic(b)) rec = basicToToken(b);
+    }
+    if (!rec || tokenState(rec) !== "active") return false;
+    if (rec.owner) {
+      try {
+        await auth.knownPractitioner(rec.owner);
+      } catch (e) {
+        if (e instanceof Denied && (e.status === 401 || e.status === 403 || e.status === 404)) return false;
+        throw e;
+      }
+    }
+    return true;
   },
   practitionerActive: async (id) => {
     try {
       await auth.knownPractitioner(id);
       return true;
-    } catch {
-      return false;
+    } catch (e) {
+      if (e instanceof Denied && (e.status === 401 || e.status === 403 || e.status === 404)) return false;
+      throw e;
     }
   },
   mayWriteDoc: (p, doc, structuredPages) => wikiOps.mayWriteDoc(p as Principal, doc, structuredPages),
@@ -540,6 +561,8 @@ const shellService = createShellService({
   publicOrigin: PUBLIC_URL,
   fhirProxy: (req) => router.proxy(req),
   directoryJson: () => router.directoryJson(),
+  directoryUser: (id) => router.directoryUser(id),
+  decisionUnits: native?.decisionUnits,
   features: capabilityFeatures,
   principal: (req) => auth.principal(req),
 });
@@ -642,7 +665,7 @@ const server = Bun.serve({
     "/analytics/*": (req) =>
       analytics(req, requestBase(req), analyticsRoot, undefined, {
         clientIp: clientIp(req),
-        authenticated: async () => Boolean((await auth.principal(req).catch(() => ({} as Principal))).practitioner),
+        principal: async () => (await auth.principal(req).catch(() => ({} as Principal))).practitioner,
       }),
     "/fhir": counted(async (req) => gzipped(req, await router.fhirBaseRoute(req))),
     "/fhir/$stream": (req, srv) => track("live", "GET $stream", () => router.streamRoute(req, srv)),

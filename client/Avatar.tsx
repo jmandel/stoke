@@ -2,7 +2,8 @@ import React,{useState} from "react";
 import type {User} from "../src/model";
 import {useWorkspace} from "./workspace";
 export function avatarInitials(name:string){
-  const words=name.trim().split(/\s+/);
+  const words=name.trim().split(/\s+/).map(w=>w.replace(/^[^\p{L}\p{N}]+/u,"")).filter(Boolean);
+  if(!words.length)return "";
   return ((words[0][0]||"")+(words.length>1?words.at(-1)![0]:"")).toUpperCase();
 }
 export function Avatar({user,id,size=30}:{user?:User;id?:string;size?:number}){

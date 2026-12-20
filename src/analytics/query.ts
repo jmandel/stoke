@@ -10,15 +10,18 @@ export class AnalyticsError extends Error {
 }
 
 export interface QueryOptions {
-  /** Whether the caller is an authenticated user (bypasses anonymous concurrency & IP rate caps). */
+  /** Whether the caller is an authenticated user (gets dedicated pool share, still rate- and concurrency-limited per principal). */
   authenticated?: boolean;
-  /** Client IP for per-IP anonymous rate limiting. */
+  /** Client IP for per-IP anonymous rate/concurrency limiting. */
   clientIp?: string;
+  /** Optional authenticated principal identifier for per-user rate & concurrency fairness. */
+  principal?: string;
 }
 
 export interface WorkerGuardOptions {
   maxTotal?: number;
   maxAnon?: number;
+  maxPerPrincipal?: number;
   ratePerSec?: number;
   burst?: number;
   now?: () => number;
@@ -26,13 +29,15 @@ export interface WorkerGuardOptions {
 
 /**
  * Concurrency & rate guard for DuckDB analytics workers.
- * Caps anonymous concurrency (`maxAnon`, default 1) below `maxTotal` (default 3)
- * and applies a per-IP token bucket to anonymous queries so signed-in users always
- * retain DuckDB worker capacity.
+ * Caps anonymous concurrency (`maxAnon`, default 1) below `maxTotal` (default 3),
+ * enforces a per-principal/per-IP concurrency cap (`maxPerPrincipal`, default 1),
+ * and applies token-bucket rate limiting across all callers so no single anonymous IP
+ * or signed-in account can monopolize the worker pool.
  */
 export function createWorkerGuard(opts: WorkerGuardOptions = {}) {
   const maxTotal = opts.maxTotal ?? 3;
   const maxAnon = opts.maxAnon ?? 1;
+  const maxPerPrincipal = opts.maxPerPrincipal ?? 1;
   const limiter = createSearchRateLimiter({
     ratePerSec: opts.ratePerSec ?? Number(process.env.STOKE_ANALYTICS_ANON_RATE_PER_SEC ?? 0.5),
     burst: opts.burst ?? Number(process.env.STOKE_ANALYTICS_ANON_BURST ?? 10),
@@ -41,35 +46,59 @@ export function createWorkerGuard(opts: WorkerGuardOptions = {}) {
   });
   let active = 0;
   let activeAnon = 0;
+  const activeByKey = new Map<string, number>();
 
   function acquire(qOpts: QueryOptions = {}): () => void {
     const isAnon = !qOpts.authenticated;
-    if (isAnon) {
-      if (activeAnon >= maxAnon) {
-        throw new AnalyticsError("Anonymous analytics worker is busy. Sign in or try again shortly.", 429, 2);
-      }
-      if (qOpts.clientIp !== undefined) {
-        const verdict = limiter.check(qOpts.clientIp);
-        if (!verdict.allowed) {
-          throw new AnalyticsError(
-            "Analytics query rate limit exceeded. Sign in or try again shortly.",
-            429,
-            verdict.retryAfterSec ?? 2,
-          );
-        }
+    const concurrencyKey = qOpts.principal
+      ? `user:${qOpts.principal}`
+      : isAnon && qOpts.clientIp !== undefined
+        ? `ip:${qOpts.clientIp}`
+        : undefined;
+    const rateKey = qOpts.principal
+      ? `user:${qOpts.principal}`
+      : isAnon && qOpts.clientIp !== undefined
+        ? qOpts.clientIp
+        : undefined;
+    if (isAnon && activeAnon >= maxAnon) {
+      throw new AnalyticsError("Anonymous analytics worker is busy. Sign in or try again shortly.", 429, 2);
+    }
+    if (concurrencyKey !== undefined) {
+      const current = activeByKey.get(concurrencyKey) ?? 0;
+      if (current >= maxPerPrincipal) {
+        throw new AnalyticsError("An analytics query is already running for your session. Try again shortly.", 429, 2);
       }
     }
     if (active >= maxTotal) {
       throw new AnalyticsError("The analytics workers are busy. Try again shortly.", 429, 2);
     }
+    // Check rate limit AFTER busy/concurrency checks so retries while workers are busy don't burn tokens.
+    if (rateKey !== undefined) {
+      const verdict = limiter.check(rateKey);
+      if (!verdict.allowed) {
+        throw new AnalyticsError(
+          isAnon
+            ? "Analytics query rate limit exceeded. Sign in or try again shortly."
+            : "Analytics query rate limit exceeded. Try again shortly.",
+          429,
+          verdict.retryAfterSec ?? 2,
+        );
+      }
+    }
     active++;
     if (isAnon) activeAnon++;
+    if (concurrencyKey !== undefined) activeByKey.set(concurrencyKey, (activeByKey.get(concurrencyKey) ?? 0) + 1);
     let released = false;
     return () => {
       if (released) return;
       released = true;
       active--;
       if (isAnon) activeAnon--;
+      if (concurrencyKey !== undefined) {
+        const next = (activeByKey.get(concurrencyKey) ?? 1) - 1;
+        if (next <= 0) activeByKey.delete(concurrencyKey);
+        else activeByKey.set(concurrencyKey, next);
+      }
     };
   }
 

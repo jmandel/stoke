@@ -40,8 +40,9 @@ async function send(method:string,path:string,body?:unknown,headers:Record<strin
   const user=actingAsId();
   const form=body instanceof URLSearchParams;
   let r: Response | undefined;
-  const prefetches = method === "GET" && body == null && Object.keys(headers).length === 0
-    ? ((globalThis as any).__stokePrefetch as Map<string, Promise<Response | null>> | undefined)
+  const rawPrefetch = (globalThis as any).__stokePrefetch;
+  const prefetches = method === "GET" && body == null && Object.keys(headers).length === 0 && rawPrefetch instanceof Map
+    ? (rawPrefetch as Map<string, Promise<Response | null>>)
     : undefined;
   const prefetchKey = prefetches ? `${user}\0${url.pathname}${url.search}` : "";
   if (prefetches && prefetches.has(prefetchKey)) {

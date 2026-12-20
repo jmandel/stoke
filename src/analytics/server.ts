@@ -99,6 +99,7 @@ export async function publication(input: any, root = analyticsRoot) {
 export interface AnalyticsRequestOptions {
   clientIp?: string;
   authenticated?: boolean | (() => Promise<boolean>);
+  principal?: string | (() => Promise<string | undefined>);
 }
 
 export async function analytics(
@@ -322,9 +323,19 @@ export async function analytics(
           : "application/json"
     );
     const runQuery = async () => {
+      const principal =
+        typeof opts?.principal === "function" ? await opts.principal() : opts?.principal;
       const authenticated =
-        typeof opts?.authenticated === "function" ? await opts.authenticated() : Boolean(opts?.authenticated);
-      return query(base + "/tables.db", sql, limit, format, { authenticated, clientIp: opts?.clientIp });
+        principal
+          ? true
+          : typeof opts?.authenticated === "function"
+            ? await opts.authenticated()
+            : Boolean(opts?.authenticated);
+      return query(base + "/tables.db", sql, limit, format, {
+        authenticated,
+        clientIp: opts?.clientIp,
+        principal,
+      });
     };
     if (!known || limit !== 100 || format !== "json") return new Response(await runQuery(), { headers });
     const key = base + ":" + sql;

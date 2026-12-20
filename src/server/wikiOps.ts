@@ -312,7 +312,7 @@ export function createWikiOps(d: WikiOpsDeps) {
     }
     const [groups, practs, trackers] = await Promise.all([
       catalog(`Group?identifier=${encodeURIComponent(SYS_SPACE_KEY + "|")}&_count=500`),
-      catalog(`Practitioner?_elements=id,name,extension&_count=${scoped ? 1000 : 2000}`),
+      catalog(`Practitioner?_elements=id,name,extension&_count=1000`),
       catalog(TRACKERS_QUERY),
     ]);
     const users = (practs.entry || []).map((e: any) => ({

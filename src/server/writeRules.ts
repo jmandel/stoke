@@ -547,7 +547,19 @@ export function createWritePipeline(d: WritePipelineDeps) {
         if (after && before.reporter !== after.reporter) {
           throw new Denied(403, "The original submitter cannot change.");
         }
-        const text = !after || before.summary !== after.summary || before.description !== after.description;
+        const typeCodings = (t: any) =>
+          (t?.code?.coding ?? [])
+            .filter((c: any) => c?.system === CS_ISSUE_TYPE)
+            .map((c: any) => String(c?.code ?? ""));
+        const afterTypes = r ? typeCodings(r) : [];
+        if (afterTypes.length > 1) {
+          throw new Denied(422, "An issue may have at most one issue-type coding.", "invalid");
+        }
+        const text =
+          !after ||
+          before.summary !== after.summary ||
+          before.description !== after.description ||
+          JSON.stringify(typeCodings(cur)) !== JSON.stringify(afterTypes);
         const assignment =
           after &&
           (before.space !== after.space ||

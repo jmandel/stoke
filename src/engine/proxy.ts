@@ -4,6 +4,7 @@ import { callScope, fromAppointment } from "../calendar/model";
 import type { Actor } from "../calendar/types";
 import type { ScopedRow } from "../calendar/service";
 import { editIssue } from "../community/issueEdit";
+import { viewerDecisionUnits } from "../community/authority";
 import { installedSourceRepairs } from "../community/sourceRepair";
 import { installedNavigation } from "../community/profileNavigation";
 import { isIdentityScope } from "../community/account";
@@ -413,6 +414,7 @@ export async function nativeEngine(dsn: string) {
     commitScoped,
     publicOutline,
     sharedReads,
+    decisionUnits: (practitionerId: string) => viewerDecisionUnits(db, practitionerId),
     administerSpaces,
     close,
   };

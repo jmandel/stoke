@@ -15,6 +15,7 @@ const V4_PRIVATE: [number, number][] = [
   [0xac100000, 12], // 172.16.0.0/12 RFC 1918
   [0xc0000000, 24], // 192.0.0.0/24 IETF protocol assignments
   [0xc0000200, 24], // 192.0.2.0/24 TEST-NET-1
+  [0xc0586300, 24], // 192.88.99.0/24 6to4 relay anycast (RFC 7526)
   [0xc0a80000, 16], // 192.168.0.0/16 RFC 1918
   [0xc6120000, 15], // 198.18.0.0/15 benchmarking
   [0xc6336400, 24], // 198.51.100.0/24 TEST-NET-2
@@ -77,9 +78,10 @@ export function isPrivateAddress(ip: string): boolean {
   if (!g) return true;
   if (g.every((x) => x === 0)) return true; // ::
   if (g.slice(0, 7).every((x) => x === 0) && g[7] === 1) return true; // ::1
-  // IPv4 embedded in IPv6: mapped (::ffff:a.b.c.d), compatible (::a.b.c.d), well-known NAT64 (64:ff9b::a.b.c.d).
+  // IPv4 embedded in IPv6: mapped (::ffff:a.b.c.d), SIIT (::ffff:0:a.b.c.d), compatible (::a.b.c.d), well-known NAT64 (64:ff9b::a.b.c.d).
   const embedded =
     (g.slice(0, 5).every((x) => x === 0) && (g[5] === 0xffff || g[5] === 0)) ||
+    (g.slice(0, 4).every((x) => x === 0) && g[4] === 0xffff && g[5] === 0) ||
     (g[0] === 0x64 && g[1] === 0xff9b && g.slice(2, 6).every((x) => x === 0));
   if (embedded) return v4Private(((g[6] << 16) | g[7]) >>> 0);
   if (g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0x0001) return true; // 64:ff9b:1::/48 local-use NAT64

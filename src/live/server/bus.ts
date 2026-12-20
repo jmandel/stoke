@@ -127,7 +127,7 @@ export class Bus {
    */
   since(n: number): BusEvent[] | "gap" {
     this.trim();
-    if (!(n >= this.completeFrom)) return "gap";
+    if (!(n >= this.completeFrom) || n > this.last) return "gap";
     return this.buffer.filter((e) => e.seq > n);
   }
 

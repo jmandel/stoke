@@ -182,14 +182,14 @@ export function createFhirRouter(d: FhirRouteDeps) {
     return new Response(outText, { status, headers: out });
   }
 
-  let directory: { json?: string; at: number; pending?: Promise<string> } | undefined;
+  let directory: { json?: string; byId?: Map<string, any>; at: number; pending?: Promise<{ json: string; byId: Map<string, any> }> } | undefined;
   function invalidateDirectory() {
     directory = undefined;
   }
 
-  function directoryJson(): Promise<string> {
-    const fresh = directory?.json !== undefined && Date.now() - directory.at < DIRECTORY_MS;
-    if (fresh) return Promise.resolve(directory!.json!);
+  function loadDirectory(): Promise<{ json: string; byId: Map<string, any> }> {
+    const fresh = directory?.json !== undefined && directory.byId !== undefined && Date.now() - directory.at < DIRECTORY_MS;
+    if (fresh) return Promise.resolve({ json: directory!.json!, byId: directory!.byId! });
     if (!directory?.pending) {
       const pending = (async () => {
         let people: any[];
@@ -201,20 +201,31 @@ export function createFhirRouter(d: FhirRouteDeps) {
         } else {
           people = await scanAll("Practitioner?_count=1000&_elements=active,meta,name,photo,extension,telecom", d.read);
         }
-        return JSON.stringify(workspaceAccounts(people));
+        const accounts = workspaceAccounts(people);
+        const byId = new Map<string, any>(accounts.map((u: any) => [u.id, u]));
+        return { json: JSON.stringify(accounts), byId };
       })();
-      const prev = directory?.json;
-      directory = { json: prev, at: directory?.at ?? 0, pending };
+      const prev = directory?.json !== undefined && directory.byId !== undefined ? { json: directory.json, byId: directory.byId } : undefined;
+      directory = { json: prev?.json, byId: prev?.byId, at: directory?.at ?? 0, pending };
       pending.then(
-        (json) => {
-          if (directory?.pending === pending) directory = { json, at: Date.now() };
+        (res) => {
+          if (directory?.pending === pending) directory = { json: res.json, byId: res.byId, at: Date.now() };
         },
         () => {
-          if (directory?.pending === pending) directory = prev ? { json: prev, at: Date.now() } : undefined;
+          if (directory?.pending === pending) directory = prev ? { json: prev.json, byId: prev.byId, at: Date.now() } : undefined;
         },
       );
     }
-    return directory.json !== undefined ? Promise.resolve(directory.json) : directory.pending!;
+    return directory.json !== undefined && directory.byId !== undefined
+      ? Promise.resolve({ json: directory.json, byId: directory.byId })
+      : directory.pending!;
+  }
+
+  function directoryJson(): Promise<string> {
+    return loadDirectory().then((d) => d.json);
+  }
+  function directoryUser(id: string): Promise<any | undefined> {
+    return loadDirectory().then((d) => d.byId.get(id));
   }
 
   /**
@@ -304,6 +315,10 @@ export function createFhirRouter(d: FhirRouteDeps) {
     for (const h of ["content-type", "etag", "last-modified", "location", "content-location"]) {
       const v = r.headers.get(h);
       if (v) out.set(h, v);
+    }
+    if (/xml\b/i.test(out.get("content-type") ?? "")) {
+      out.set("content-security-policy", "default-src 'none'; sandbox");
+      out.set("x-content-type-options", "nosniff");
     }
     out.set("cache-control", "private, no-cache");
     return fhirResponse(await r.text(), r.status, out);
@@ -677,6 +692,7 @@ export function createFhirRouter(d: FhirRouteDeps) {
       return analytics(req, d.publicBase(), analyticsRoot, d.read, {
         clientIp: reqIp,
         authenticated: Boolean(p.practitioner),
+        principal: p.practitioner,
       });
     }
 
@@ -1334,6 +1350,7 @@ export function createFhirRouter(d: FhirRouteDeps) {
   return {
     fhirResponse,
     directoryJson,
+    directoryUser,
     invalidateDirectory,
     searchStats,
     fromHapi,

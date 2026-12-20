@@ -57,6 +57,7 @@ export interface SpaNavMeasurement {
   apiReqs: number;
   jsCssReqs: number;
   apiRawKB: number;
+  error?: string;
 }
 
 function parseArg(flag: string, fallback?: string): string | undefined {
@@ -181,11 +182,15 @@ async function measureRoute(
 
   let dclMs = -1;
   let readyMs = -1;
+  let readyTimedOut = false;
   try {
     await page.goto(base + route.path, { waitUntil: "domcontentloaded", timeout: 30_000 });
     dclMs = Date.now() - t0;
-    await page.waitForSelector(route.ready, { timeout: 20_000 }).catch(() => {});
+    await page.waitForSelector(route.ready, { timeout: 20_000 }).catch(() => {
+      readyTimedOut = true;
+    });
     readyMs = Date.now() - t0;
+    if (readyTimedOut) consoleErrors.push(`READY_TIMEOUT: selector "${route.ready}" did not appear within 20s`);
     let quietStart = Date.now();
     while (Date.now() - t0 < 15_000) {
       if (inFlightNonSse === 0) {
@@ -264,12 +269,12 @@ async function measureSpaClicks(browser: any, base: string): Promise<SpaNavMeasu
   await page.goto(base + "/", { waitUntil: "networkidle", timeout: 25_000 }).catch(() => {});
   await page.waitForSelector("header.masthead nav a", { timeout: 15_000 }).catch(() => {});
 
-  const clicks: Array<{ label: string; selector: string; ready: string }> = [
-    { label: "Nav -> Meetings", selector: 'header.masthead nav a[href="/meetings"]', ready: ".mtg-er, .mtg-featured" },
-    { label: "Nav -> Forms", selector: 'header.masthead nav a[href="/forms"]', ready: ".fc-page, .fc-entry" },
+  const clicks: Array<{ label: string; selector: string; viaMore?: boolean; ready: string }> = [
+    { label: "Nav -> Events", selector: 'header.masthead nav a[href="/meetings"]', ready: ".mtg-event-row, .mtg-er, .mtg-featured" },
+    { label: "Nav -> Forms", selector: 'a[href="/forms"]', viaMore: true, ready: ".fc-page, .fc-entry" },
     { label: "Nav -> Calendar", selector: 'header.masthead nav a[href="/calendar"]', ready: ".cal-item, .cal-day, .cal-grid, main h1" },
     { label: "Nav -> Issues", selector: 'header.masthead nav a[href="/issues"]', ready: 'table tbody tr, .issue-row, .iq-row, main a[href^="/browse/"]' },
-    { label: "Nav -> Spaces", selector: "header.masthead .space-trigger", ready: '[role="dialog"] a[href^="/s/"], .space-menu a[href^="/s/"], a[href="/spaces"]' },
+    { label: "Nav -> Spaces", selector: "header.masthead .space-trigger", ready: '.space-menu a[href^="/s/"], [role="dialog"] a[href^="/s/"]' },
   ];
 
   for (const step of clicks) {
@@ -307,8 +312,22 @@ async function measureSpaClicks(browser: any, base: string): Promise<SpaNavMeasu
     page.on("response", onRes);
 
     const t0 = Date.now();
-    await page.locator(step.selector).first().click({ timeout: 10_000 }).catch(() => {});
-    await page.waitForSelector(step.ready, { timeout: 15_000 }).catch(() => {});
+    let navError: string | undefined;
+    if (step.viaMore) {
+      await page.locator('header.masthead nav button:has-text("More")').first().click({ timeout: 5_000 }).catch((e: any) => {
+        navError = `More button click failed: ${e?.message || e}`;
+      });
+    }
+    if (!navError) {
+      await page.locator(step.selector).first().click({ timeout: 10_000 }).catch((e: any) => {
+        navError = `Click "${step.selector}" failed: ${e?.message || e}`;
+      });
+    }
+    if (!navError) {
+      await page.waitForSelector(step.ready, { timeout: 15_000 }).catch(() => {
+        navError = `Ready selector "${step.ready}" timed out`;
+      });
+    }
     const clickToReadyMs = Date.now() - t0;
     let quietStart = Date.now();
     while (Date.now() - t0 < 10_000) {
@@ -327,7 +346,7 @@ async function measureSpaClicks(browser: any, base: string): Promise<SpaNavMeasu
     if (step.label === "Nav -> Spaces") {
       await page.keyboard.press("Escape").catch(() => {});
     }
-    out.push({ label: step.label, clickToReadyMs, doneMs, apiReqs, jsCssReqs, apiRawKB: Math.round(apiRawBytes / 1024) });
+    out.push({ label: step.label, clickToReadyMs, doneMs, apiReqs, jsCssReqs, apiRawKB: Math.round(apiRawBytes / 1024), ...(navError ? { error: navError } : {}) });
   }
   await ctx.close();
   return out;
@@ -343,7 +362,7 @@ async function main() {
     { name: "Issues (/issues)", path: "/issues", ready: 'table tbody tr, .issue-row, .iq-row, main a[href^="/browse/"]', maxApiReqs: 12 },
     { name: "Tracker (/t/FHIR)", path: "/t/FHIR", ready: 'table tbody tr, .issue-row, .iq-row, main a[href^="/browse/"]', maxApiReqs: 12 },
     { name: "Calendar (/calendar)", path: "/calendar", ready: ".cal-item, .cal-day, .cal-grid, main h1", maxApiReqs: 10 },
-    { name: "Meetings (/meetings)", path: "/meetings", ready: ".mtg-er, .mtg-featured", maxApiReqs: 10, screenshotName: "meetings" },
+    { name: "Meetings (/meetings)", path: "/meetings", ready: ".mtg-event-row, .mtg-er, .mtg-featured", maxApiReqs: 10, screenshotName: "meetings" },
     { name: "Meeting Detail (/meetings/septw_202609)", path: "/meetings/septw_202609", ready: ".mtg-session-row, .mtg-event h1", maxApiReqs: 14 },
     { name: "Ballots (/ballots)", path: "/ballots", ready: "main h1", maxApiReqs: 10 },
     {
@@ -439,6 +458,8 @@ async function main() {
         const m = await measureRoute(browser, BASE, r, "warm", warmCtx);
         results.push(m);
         console.log(formatLine(m));
+        if (m.httpErrors.length) failures.push(`[WARM] ${m.name}: HTTP errors: ${m.httpErrors.join(", ")}`);
+        if (m.consoleErrors.length) failures.push(`[WARM] ${m.name}: console errors: ${m.consoleErrors.join(", ")}`);
       }
       await warmCtx.close();
 
@@ -446,8 +467,9 @@ async function main() {
       const spaNav = await measureSpaClicks(browser, BASE);
       for (const s of spaNav) {
         console.log(
-          `[SPA ] ${s.label.padEnd(40)} Ready=${String(s.clickToReadyMs).padStart(4)}ms Done=${String(s.doneMs).padStart(4)}ms JS/CSS=${String(s.jsCssReqs).padStart(2)} API=${String(s.apiReqs).padStart(2)} (${String(s.apiRawKB).padStart(4)}KB)`,
+          `[SPA ] ${s.label.padEnd(40)} Ready=${String(s.clickToReadyMs).padStart(4)}ms Done=${String(s.doneMs).padStart(4)}ms JS/CSS=${String(s.jsCssReqs).padStart(2)} API=${String(s.apiReqs).padStart(2)} (${String(s.apiRawKB).padStart(4)}KB)${s.error ? " ERR=" + s.error : ""}`,
         );
+        if (s.error) failures.push(`[SPA] ${s.label}: ${s.error}`);
       }
     }
   } finally {

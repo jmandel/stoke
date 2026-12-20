@@ -41,13 +41,23 @@ const MAX_FHIRPATH_TOKENS = 256;
 const MAX_FHIRPATH_DEPTH = 32;
 const MAX_EVAL_STEPS = 10_000;
 
+const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+function safeKey(k: unknown, path?: string): string {
+  if (typeof k !== "string" || !k) throw new PatchError(`${path ?? String(k)}: element name must be a non-empty string`, path, 400);
+  if (UNSAFE_KEYS.has(k)) throw new PatchError(`${path ?? k}: "${k}" is not an element name`, path, 400);
+  return k;
+}
+
 function countNodes(v: unknown, budget: { remaining: number }, depth = 0): void {
   if (depth > MAX_PATCH_DEPTH) throw new PatchError("Patch value exceeds maximum nesting depth", undefined, 400);
   if (--budget.remaining < 0) throw new PatchError("Patch exceeds maximum document complexity", undefined, 413);
   if (Array.isArray(v)) {
     for (const item of v) countNodes(item, budget, depth + 1);
   } else if (v && typeof v === "object") {
-    for (const val of Object.values(v)) countNodes(val, budget, depth + 1);
+    for (const [k, val] of Object.entries(v)) {
+      safeKey(k);
+      countNodes(val, budget, depth + 1);
+    }
   }
 }
 
@@ -73,6 +83,7 @@ export function prune(x: any, depth = 0): any {
   if (x && typeof x === "object") {
     const out: any = {};
     for (const [k, v] of Object.entries(x)) {
+      safeKey(k);
       const p = prune(v, depth + 1);
       if (!empty(p)) out[k] = p;
     }
@@ -82,16 +93,6 @@ export function prune(x: any, depth = 0): any {
 }
 
 // ---------------- JSON Patch ----------------
-
-/**
- * Names that reach JavaScript's object machinery instead of a FHIR element (`a.__proto__` is
- * Object.prototype): never FHIR names, so a patch naming one is refused rather than walked.
- */
-const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-function safeKey(k: string, path?: string) {
-  if (UNSAFE_KEYS.has(k)) throw new PatchError(`${path ?? k}: "${k}" is not an element name`, path, 400);
-  return k;
-}
 
 function pointer(path: string): string[] {
   if (typeof path !== "string") throw new PatchError("A JSON Patch path must be a string", undefined, 400);
@@ -158,6 +159,7 @@ export function applyJsonPatch(doc: any, ops: JsonPatchOp[]): any {
     const path = (o as any).path;
     switch (o.op) {
       case "test": {
+        if (!("value" in o)) throw new PatchError(`Operation ${k} (test) needs a value`, path, 400);
         const actual = getAt(out, path);
         if (!deepEqual(actual, o.value)) throw new PatchConflict(`test failed at ${path}: expected ${show(o.value)}, found ${show(actual)}`, path, o.value, actual);
         break;
@@ -175,7 +177,15 @@ export function applyJsonPatch(doc: any, ops: JsonPatchOp[]): any {
       }
       case "move": case "copy": {
         const from = (o as any).from;
-        if (o.op === "move" && (path === from || path.startsWith(from + "/"))) throw new PatchError(`Cannot move ${from} into itself`, path);
+        pointer(from);
+        pointer(path);
+        if (o.op === "move") {
+          if (path === from) {
+            if (getAt(out, from) === undefined) throw new PatchError(`${from}: there is nothing to move`, from);
+            break;
+          }
+          if (path.startsWith(from + "/")) throw new PatchError(`Cannot move ${from} into itself`, path);
+        }
         if (o.op === "copy") {
           const srcVal = getAt(out, from);
           if (srcVal === undefined) throw new PatchError(`${from}: there is nothing to copy`, from);
@@ -370,7 +380,7 @@ export function fhirPath(resource: any, path: string): any[] {
 // ---------------- FHIRPath Patch ----------------
 
 /** Elements that repeat (max = *), for adding to an element that is not there yet. */
-const REPEATING = new Set([
+const ALWAYS_REPEATING = new Set([
   // every resource / element
   "extension", "modifierExtension", "contained", "identifier", "coding", "note", "contact", "telecom", "given", "prefix", "suffix", "line", "profile", "tag", "security",
   // Task
@@ -378,35 +388,49 @@ const REPEATING = new Set([
   // Communication
   "instantiatesCanonical", "instantiatesUri", "inResponseTo", "category", "medium", "about", "reasonCode", "payload",
   // Group, Questionnaire, QuestionnaireResponse, Basic
-  "characteristic", "member", "useContext", "jurisdiction", "derivedFrom", "subjectType", "code", "item", "answer", "enableWhen", "answerOption", "initial", "name", "photo", "address", "qualification", "communication",
+  "characteristic", "member", "useContext", "jurisdiction", "derivedFrom", "subjectType", "item", "answer", "enableWhen", "answerOption", "initial", "photo", "address", "qualification", "communication",
 ]);
-// Names that repeat in some places but are single at the root of these types (Task.code is one CodeableConcept).
-const SINGLE_BY_TYPE: Record<string, Set<string>> = { Task: new Set(["code"]), Basic: new Set(["code"]), Group: new Set(["code", "name"]), Questionnaire: new Set(["name"]), Practitioner: new Set([]) };
+function repeatsIn(name: string, parentKey: string | undefined, rootType?: string): boolean {
+  if (ALWAYS_REPEATING.has(name)) return true;
+  // Context-dependent FHIR R4 cardinalities:
+  // - `code` repeats on Questionnaire.code and Questionnaire.item.code (Coding.code, Task.code, Basic.code, Group.code are 0..1).
+  if (name === "code") return parentKey === "item" || (!parentKey && rootType === "Questionnaire");
+  // - `name` repeats only at Practitioner.name (Group.name, Questionnaire.name, Device.deviceName.name are 0..1).
+  if (name === "name") return !parentKey && rootType === "Practitioner";
+  return false;
+}
 
 /** The value of a FHIRPath Patch `value` parameter: value[x] (with its type) or an element built from parts. */
-function partValue(p: any, depth = 0): { value: any; type?: string } | undefined {
+function partValue(p: any, depth = 0, parentKey?: string): { value: any; type?: string } | undefined {
   if (depth > MAX_PATCH_DEPTH) throw new PatchError("Patch parameter exceeds maximum nesting depth", undefined, 400);
   if (!p) return;
   const k = Object.keys(p).find((x) => /^value[A-Z]/.test(x));
   if (k) return { value: clone(p[k]), type: k.slice(5) };
-  if (Array.isArray(p.part)) return { value: partsToElement(p.part, depth + 1) };
+  if (Array.isArray(p.part)) return { value: partsToElement(p.part, depth + 1, parentKey) };
 }
-function partsToElement(parts: any[], depth = 0): any {
+function partsToElement(parts: any[], depth = 0, parentKey?: string): any {
   if (depth > MAX_PATCH_DEPTH) throw new PatchError("Patch parameter exceeds maximum nesting depth", undefined, 400);
   const out: any = {};
   const counts = new Map<string, number>();
   for (const q of parts) counts.set(q.name, (counts.get(q.name) ?? 0) + 1);
   for (const q of parts) {
     safeKey(q.name);
-    const v = partValue(q, depth + 1)?.value;
+    const v = partValue(q, depth + 1, q.name)?.value;
     if (v === undefined) continue;
-    if (REPEATING.has(q.name) || (counts.get(q.name) ?? 0) > 1) (out[q.name] ??= []).push(v);
+    if (repeatsIn(q.name, parentKey) || (counts.get(q.name) ?? 0) > 1) (out[q.name] ??= []).push(v);
     else out[q.name] = v;
   }
   return out;
 }
 
 interface FpOp { type: string; path: string; name?: string; value?: { value: any; type?: string }; index?: number; source?: number; destination?: number }
+
+function targetMember(ast: Ast): string | undefined {
+  let cur: Ast = ast;
+  while (cur.t === "index" || (cur.t === "fn" && (cur.name === "where" || cur.name === "first" || cur.name === "last"))) cur = cur.of;
+  if (cur.t === "fn" && cur.name === "extension") return "extension";
+  return cur.t === "member" ? cur.name : undefined;
+}
 
 /** Read a FHIRPath Patch Parameters resource into operations (throws PatchError if malformed). */
 export function readFhirPathPatch(params: any): FpOp[] {
@@ -416,10 +440,23 @@ export function readFhirPathPatch(params: any): FpOp[] {
   return ops.map((o: any, k: number) => {
     const part = (n: string) => (o.part || []).find((x: any) => x.name === n);
     const str = (n: string) => { const x = part(n); return x?.valueCode ?? x?.valueString ?? x?.valueUri; };
-    const int = (n: string) => part(n)?.valueInteger;
+    const int = (n: string) => {
+      const p = part(n);
+      if (!p) return undefined;
+      if (typeof p.valueInteger !== "number" || !Number.isSafeInteger(p.valueInteger)) {
+        throw new PatchError(`Operation ${k}: ${n} must be an integer`, undefined, 400);
+      }
+      return p.valueInteger;
+    };
     const type = str("type");
     if (!["add", "insert", "delete", "replace", "move"].includes(type)) throw new PatchError(`Operation ${k}: type must be add, insert, delete, replace or move (got ${type ?? "none"})`, undefined, 400);
-    const op: FpOp = { type, path: str("path"), name: str("name"), value: partValue(part("value")), index: int("index"), source: int("source"), destination: int("destination") };
+    const name = str("name");
+    const path = str("path");
+    let targetKey: string | undefined = name;
+    if (!targetKey && typeof path === "string" && path.trim()) {
+      try { targetKey = targetMember(parseFhirPath(path)); } catch { /* validated on apply */ }
+    }
+    const op: FpOp = { type, path, name, value: partValue(part("value"), 0, targetKey), index: int("index"), source: int("source"), destination: int("destination") };
     if (!op.path) throw new PatchError(`Operation ${k} (${type}) needs a path`, undefined, 400);
     if (op.name != null) safeKey(op.name, op.path);
     if (type === "add" && (!op.name || !op.value)) throw new PatchError(`Operation ${k} (add) needs a name and a value`, op.path, 400);
@@ -443,9 +480,11 @@ function listOf(ast: Ast, root: Node, path: string): { holder: any; name: string
 export function applyFhirPathPatch(resource: any, params: any): any {
   const ops = readFhirPathPatch(params);
   const out = clone(resource);
+  const budget = { remaining: MAX_PATCH_NODES };
+  countNodes(out, budget);
   const root: Node = { value: out };
-  const single = SINGLE_BY_TYPE[out.resourceType] ?? new Set();
   for (const op of ops) {
+    if (op.value) countNodes(op.value.value, budget);
     const ast = parseFhirPath(op.path);
     switch (op.type) {
       case "add": {
@@ -453,7 +492,7 @@ export function applyFhirPathPatch(resource: any, params: any): any {
         if (at.length !== 1 || !at[0].value || typeof at[0].value !== "object") throw new PatchError(`add: ${op.path} must be exactly one element (found ${at.length})`, op.path);
         const el = at[0].value, name = op.name!;
         if (Array.isArray(el[name])) el[name].push(op.value!.value);
-        else if (el[name] === undefined) el[name] = REPEATING.has(name) && !(at[0] === root && single.has(name)) ? [op.value!.value] : op.value!.value;
+        else if (el[name] === undefined) el[name] = repeatsIn(name, at[0].key, out.resourceType) ? [op.value!.value] : op.value!.value;
         else throw new PatchError(`add: ${op.path}.${name} already has a value (use replace)`, op.path);
         break;
       }

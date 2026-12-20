@@ -66,7 +66,7 @@ export function liveEvents(d: LiveDeps) {
   const subFetch = d.subscriptionFetch ?? d.fhirFetch;
   const subs = subscriptions({
     upstream: d.upstream, publicUrl: d.publicUrl, production: d.production, pepper: d.pepper,
-    facts, deny: d.deny, tokenActive: d.tokenActive, bus,
+    facts, deny: d.deny, tokenActive: d.tokenActive, practitionerActive: d.practitionerActive, mayWriteDoc: d.mayWriteDoc, bus,
     ...(subFetch ? { fhirFetch: subFetch } : {}),
     ...(d.headerStore ? { headerStore: d.headerStore } : {}),
   });
@@ -85,7 +85,14 @@ export function liveEvents(d: LiveDeps) {
     ...(d.docPersist ? { persist: d.docPersist } : {}),
   });
   bus.listen((e) => { if (e.kind === "change" && e.facts.type === "Composition" && e.facts.action === "delete") docs.forget(`Composition/${e.facts.id}`); });
-  const sse = streams(bus, subs, base, (s) => (s.topic === "presence" ? presence.replay(s.filters).map((r) => ({ event: "presence", topic: "presence", ...r })) : []), d.observe);
+  const sse = streams(
+    bus,
+    subs,
+    base,
+    (s) => (s.topic === "presence" ? presence.replay(s.filters).map((r) => ({ event: "presence", topic: "presence", ...r })) : []),
+    d.observe,
+    { tokenActive: d.tokenActive, practitionerActive: d.practitionerActive },
+  );
 
   const upstreamRead = async (path: string) => {
     const r = d.fhirFetch

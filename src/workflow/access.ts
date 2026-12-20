@@ -6,7 +6,12 @@ import type { Term } from "../wiki/membership";
 
 export const adminGroup = "stoke-issue-admins";
 export const grantSystem = NS + "/identifier/issue-access";
-export type Authority = { terms: Term[]; administrators: string[] };
+export type Authority = {
+  terms: Term[];
+  administrators: string[];
+  /** Per-tracker-key action grants authorized by server protected policies for the current viewer on this space's homeUnit. */
+  verifiedByTracker?: Record<string, { actions: string[]; assigneeInput?: boolean }>;
+};
 
 export function administrators(group: any): string[] {
   if (group?.id !== adminGroup || group.actual !== true || group.type !== "practitioner" || !group.active) return [];
@@ -83,18 +88,29 @@ export function restriction(
 ) {
   if (!who) return "Choose an account first";
   if (!space) return "Responsible space unavailable";
-  // Community decisions include same-state proposals. The directory exposes
-  // chair terms, while the server checks the policy when populating the form.
+  // Community decisions include same-state proposals. When the server evaluates
+  // protected authority policies (`verifiedByTracker`), trust those exact per-tracker/per-action grants;
+  // otherwise fall back to public chair terms.
   if (issue?.placement) {
+    if (space.authority?.verifiedByTracker !== undefined) {
+      const grant = space.authority.verifiedByTracker[tracker];
+      if (
+        grant?.actions.includes(move.code) ||
+        (move.code === "provide-input" && grant?.assigneeInput && issue.assignee === who)
+      ) {
+        return "";
+      }
+      return `“${move.name}” requires a co-chair of ${space.name} or another authorized decision-maker.`;
+    }
     if (currentChair(space.authority, who)) return "";
-    return move.name + " requires a co-chair of " + space.name + " or another authorized decision-maker.";
+    return `“${move.name}” requires a co-chair of ${space.name} or another authorized decision-maker.`;
   }
   if (issue && chairAction(tracker, issue.status, move)) {
     const relation = exception(move, issue.status);
     if ((relation && issue[relation] === who) || permitted(space.authority, who, "transition")) return "";
     const extra =
       relation === "reporter" ? "the original submitter, " : relation === "assignee" ? "the current assignee, " : "";
-    return move.name + " requires " + extra + "a co-chair of " + space.name + " or an issue administrator.";
+    return `“${move.name}” requires ${extra}a co-chair of ${space.name} or an issue administrator.`;
   }
   if (move.who === "anyone") return "";
   const member = space.raw?.member?.find((m: any) => m.entity?.reference === "Practitioner/" + who);
@@ -102,5 +118,5 @@ export function restriction(
     space.lead === who ||
     member?.extension?.some((x: any) => x.url === CAT_EXT_GROUP.memberRole && x.valueCode === "lead");
   if (lead || (move.who === "members" && member)) return "";
-  return move.name + " requires " + (move.who === "leads" ? "a lead" : "a member") + " of " + space.name + ".";
+  return `“${move.name}” requires ${move.who === "leads" ? "a lead" : "a member"} of ${space.name}.`;
 }

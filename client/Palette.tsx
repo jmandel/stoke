@@ -109,8 +109,8 @@ export function Palette(){
     ]:[
       item("Home","/",undefined,<House/>),
       item("Issues","/issues",undefined,<ListChecks/>),
-      item("Conference Calls","/calendar",undefined,<CalendarDays/>),
-      item("Meetings","/meetings","WGMs, Connectathons and DevDays",<Presentation/>),
+      item("Calls","/calendar",undefined,<CalendarDays/>),
+      item("Events","/meetings","WGMs, Connectathons and DevDays",<Presentation/>),
       item("Ballots","/ballots",undefined,<Vote/>),
       item("Community","/community","People, organizations, membership and leadership",<UserRound/>),
       item("Forms","/forms","Structured pages, collections and templates",<FilePenLine/>),
