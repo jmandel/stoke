@@ -2,22 +2,25 @@
 // Separated from src/wiki/structured.ts so pure structured-page helpers (used by
 // src/wiki/model.ts and the cold client shell) never pull yjs (~70 kB) into index.html.
 import * as Y from "yjs";
-import { applyEdits, mergeAnswers, threeWay, type Edit } from "./merge";
+import { keptEntries, merge3, mergeAnswers, threeWay, type Edit } from "./merge";
 import { markdownToSections, type Section } from "./model";
+import type { SerializedFields } from "./recovery";
 import {
+  answersById,
+  isProse,
   makeStructuredItem,
   readingMarkdown,
-  richFieldUrl,
   showStructured,
   structuredContent,
   type StructuredData,
   type StructuredField,
+  type StructuredSnapshot,
 } from "./structured";
 
 /** A field as the Y.Doc describes it. `repeats` is the form's, when the seeder could read the form. */
 export type FieldSpec = StructuredField & { repeats?: boolean };
-/** A structured page's content at one version: its answers and the Markdown around the form. */
-export interface StructuredSnapshot { data: StructuredData; before: string; after: string }
+/** The fields of a structured page at one moment, by linkId. */
+export type FieldSnapshot = Map<string, SerializedFields[string]>;
 
 /**
  * A typed field's answers, whichever way the doc holds them. A field that can repeat is a Y.Array,
@@ -38,29 +41,12 @@ export function answersOf(raw: unknown): any[] {
 export const fieldAnswers = (ydoc: Y.Doc, linkId: string): any[] =>
   answersOf(ydoc.getMap("fields").get(linkId));
 
-/** Which answers stay when one list becomes another: pairs of [index before, index after]. */
-export function keptAnswers(was: string[], now: string[]): [number, number][] {
-  const length = Array.from({ length: was.length + 1 }, () => new Uint32Array(now.length + 1));
-  for (let i = was.length - 1; i >= 0; i--) {
-    for (let j = now.length - 1; j >= 0; j--) {
-      length[i][j] = was[i] === now[j] ? length[i + 1][j + 1] + 1 : Math.max(length[i + 1][j], length[i][j + 1]);
-    }
-  }
-  const kept: [number, number][] = [];
-  for (let i = 0, j = 0; i < was.length && j < now.length; ) {
-    if (was[i] === now[j]) kept.push([i++, j++]);
-    else if (length[i + 1][j] >= length[i][j + 1]) i++;
-    else j++;
-  }
-  return kept;
-}
-
 /**
  * Stable row keys for a repeating field's inputs: an answer keeps its key when others are added or
  * removed around it, so a person goes on typing in the same one.
  */
 export function rowKeys(was: { key: number; json: string }[], now: string[], fresh: () => number): { key: number; json: string }[] {
-  const kept = new Map(keptAnswers(was.map((r) => r.json), now).map(([a, b]) => [b, was[a].key]));
+  const kept = new Map(keptEntries(was.map((r) => r.json), now).map(([a, b]) => [b, was[a].key]));
   return now.map((json, i) => ({ json, key: kept.get(i) ?? fresh() }));
 }
 
@@ -86,7 +72,7 @@ export function setAnswers(ydoc: Y.Doc, linkId: string, next: any[]): void {
     const now = next.map((a) => JSON.stringify(a));
     // From the end, so that earlier positions stay valid.
     let i = was.length, j = now.length;
-    for (const [a, b] of [...keptAnswers(was, now).reverse(), [-1, -1]]) {
+    for (const [a, b] of [...keptEntries(was, now).reverse(), [-1, -1]]) {
       if (i > a + 1) raw.delete(a + 1, i - a - 1);
       if (j > b + 1) raw.insert(a + 1, structuredClone(next.slice(b + 1, j)));
       i = a;
@@ -112,7 +98,7 @@ export function seedStructuredDoc(
       const f: FieldSpec = {
         linkId: i.linkId,
         text: i.text ?? i.linkId,
-        prose: Boolean(i.extension?.some((e: any) => e.url === richFieldUrl)),
+        prose: isProse(i),
         ...(typeof many === "boolean" ? { repeats: many } : {}),
       };
       fieldSpecs.push(f);
@@ -151,32 +137,50 @@ export function fieldRepeats(ydoc: Y.Doc): Map<string, boolean | undefined> {
 }
 
 /**
+ * Merge what `theirs` changed relative to `base` into a live doc's fields. Returns whether any changed.
+ * Where both changed a field with one answer, `theirs` wins, unless `keepLive`.
+ */
+export function mergeFields(ydoc: Y.Doc, base: FieldSnapshot | undefined, theirs: FieldSnapshot, keepLive = false): boolean {
+  const live = snapshotFields(ydoc);
+  const repeats = fieldRepeats(ydoc);
+  let changed = false;
+  ydoc.transact(() => {
+    for (const [linkId, { prose, value }] of theirs) {
+      const field = live?.get(linkId);
+      if (field?.prose !== prose) continue;
+      const was = base?.get(linkId)?.value;
+      if (prose) {
+        const text = ydoc.getMap("fields").get(linkId);
+        const edits = threeWay(typeof was === "string" ? was : "", field.value as string, value as string);
+        if (!edits.length || !(text instanceof Y.Text)) continue;
+        applyToText(text, edits);
+      } else {
+        const prior = Array.isArray(was) ? was : [], ours = field.value as any[], next = value as any[];
+        const merged = keepLive
+          ? mergeAnswers(prior, next, ours, repeats.get(linkId))
+          : mergeAnswers(prior, ours, next, repeats.get(linkId));
+        if (JSON.stringify(merged) === JSON.stringify(ours)) continue;
+        setAnswers(ydoc, linkId, merged);
+      }
+      changed = true;
+    }
+  });
+  return changed;
+}
+
+/**
  * Merge what `theirs` changed relative to `base` into a live structured doc: prose, typed answers
  * and the Markdown before and after the form. The doc's own value wins a scalar conflict.
  */
 export function mergeIntoStructuredDoc(ydoc: Y.Doc, base: StructuredSnapshot, theirs: StructuredSnapshot, origin: string): void {
-  const answers = (d: StructuredData) => new Map<string, any[]>((d.qr.item ?? []).map((i: any) => [i.linkId, i.answer ?? []]));
-  const was = answers(base.data), next = answers(theirs.data);
-  const repeats = fieldRepeats(ydoc);
-  const fieldsMap = ydoc.getMap("fields");
   const meta = ydoc.getMap("structured");
   ydoc.transact(() => {
     for (const side of ["before", "after"] as const) {
       const cur = typeof meta.get(side) === "string" ? (meta.get(side) as string) : "";
-      const merged = applyEdits(cur, threeWay(base[side], cur, theirs[side]));
+      const merged = merge3(base[side], cur, theirs[side]);
       if (merged !== cur) meta.set(side, merged);
     }
-    for (const [linkId, answer] of next) {
-      const raw = fieldsMap.get(linkId);
-      const prior = was.get(linkId) ?? [];
-      if (raw instanceof Y.Text) {
-        applyToText(raw, threeWay(prior[0]?.valueString ?? "", raw.toString(), answer[0]?.valueString ?? ""));
-      } else if (raw instanceof Y.Array || Array.isArray(raw)) {
-        const ours = answersOf(raw);
-        const merged = mergeAnswers(prior, answer, ours, repeats.get(linkId));
-        if (JSON.stringify(merged) !== JSON.stringify(ours)) setAnswers(ydoc, linkId, merged);
-      }
-    }
+    mergeFields(ydoc, fieldsOf(base.data), fieldsOf(theirs.data), true);
   }, origin);
 }
 
@@ -203,10 +207,23 @@ export function setStructuredField(ydoc: Y.Doc, linkId: string, value: string | 
   });
 }
 
+const fieldsOf = (data: StructuredData): FieldSnapshot => {
+  const answers = answersById(data);
+  return new Map((data.qr.item ?? []).map((i: any) => {
+    const prose = isProse(i), answer = answers.get(i.linkId)!;
+    return [i.linkId, { prose, value: prose ? answer[0]?.valueString ?? "" : answer }];
+  }));
+};
+/** A structured doc's fields, to compare or merge with later (undefined: it isn't structured). */
+export function snapshotFields(ydoc: Y.Doc): FieldSnapshot | undefined {
+  const read = readStructuredDoc(ydoc);
+  return read && fieldsOf(read.data);
+}
+
 /** Read StructuredData directly from Y.Map("structured") + Y.Map("fields") without regex/HTML markers. */
 export function readStructuredDoc(
   ydoc: Y.Doc,
-): { data: StructuredData; before: string; after: string } | undefined {
+): StructuredSnapshot | undefined {
   const meta = ydoc.getMap("structured");
   const form = meta.get("form");
   const canonical = meta.get("canonical");

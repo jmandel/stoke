@@ -5,7 +5,7 @@ import { Store } from "lucide-react";
 import { Link, go, useWorkspace } from "../workspace";
 import { downloadBinary } from "../scopedMedia";
 import { useStaticData } from "../useData";
-import { LazyMarkdown } from "./LazyMarkdown";
+import { Markdown } from "../Markdown";
 import { ReadFailure } from "../ReadFailure";
 import type {
   MeetingAffiliation,
@@ -343,7 +343,7 @@ function AffiliationCard({ aff }: { aff: MeetingAffiliation }) {
       {aff.description && (
         <details className="mtg-org-desc">
           <summary>About {aff.organizationName}</summary>
-          <LazyMarkdown text={aff.description} />
+          <Markdown text={aff.description} />
         </details>
       )}
     </article>

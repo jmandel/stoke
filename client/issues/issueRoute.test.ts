@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { issueRoute } from "./issueRoute";
+import { issueRoute } from "./query";
 
 test("issue aliases redirect to browse even when the issue may not exist", () => {
   for (const key of ["FHIR-60151", "NOPE-1"]) expect(issueRoute("/issues/" + key)).toBe("/browse/" + key);

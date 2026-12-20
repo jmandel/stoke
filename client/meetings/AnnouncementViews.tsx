@@ -7,7 +7,7 @@
 import React from "react";
 import { ChevronRight, Megaphone } from "lucide-react";
 import { Link } from "../workspace";
-import { LazyMarkdown } from "./LazyMarkdown";
+import { Markdown } from "../Markdown";
 import type { MeetingEvent, MeetingSession } from "../../src/meetings/model";
 import { formatClock, formatDayTab, formatShortDate, normalizeProse, sessionUrl } from "./helpers";
 import { collapseSeries, type Announcement } from "./announcements";
@@ -39,7 +39,7 @@ function UpdateItem({
         <span className="mtg-update-when">{when(a, meeting.timezone)}</span>
       </summary>
       <div className="mtg-update-body">
-        {a.body && <LazyMarkdown text={normalizeProse(a.body)} className="mtg-prose" />}
+        {a.body && <Markdown text={normalizeProse(a.body)} className="mtg-prose" />}
         {linked.length > 0 && (
           <p className="mtg-update-links">
             {linked.map((s) => (

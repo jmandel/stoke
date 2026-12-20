@@ -193,6 +193,45 @@ export const emptyState = (): FillState => ({ answers: {}, groups: {} });
 export const keyOf = (prefix: string, linkId: string) => (prefix ? `${prefix}/${linkId}` : linkId);
 export const instancePrefix = (key: string, n: number) => `${key}#${n}`;
 export const instanceCount = (s: FillState, key: string) => s.groups[key] ?? 1;
+export const linkIdOf = (key: string) => key.slice(key.lastIndexOf("/") + 1);
+
+/**
+ * An instance path after the answers or sections on it moved. `indexOf` gives the new index of each one
+ * (undefined: it is gone, and the entry with it), by its key before the move and its key after.
+ */
+function movePath(path: string, indexOf: (key: string, index: number, movedKey: string) => number | undefined): string | undefined {
+  let moved = "", end = 0;
+  for (const match of path.matchAll(/#(\d+)(?=\/)/g)) {
+    moved += path.slice(end, match.index);
+    const index = indexOf(path.slice(0, match.index), +match[1], moved);
+    if (index === undefined) return undefined;
+    moved = instancePrefix(moved, index);
+    end = match.index + match[0].length;
+  }
+  return moved + path.slice(end);
+}
+
+export function moveEntries<T>(entries: Record<string, T>, locate: (path: string) => string | undefined): Record<string, T> {
+  const moved: Record<string, T> = {};
+  for (const [path, value] of Object.entries(entries)) {
+    const to = locate(path);
+    if (to !== undefined) moved[to] = value;
+  }
+  return moved;
+}
+
+/** Entries without those under one answer or section. Those under the later ones move up. */
+export const withoutOccurrence = <T>(entries: Record<string, T>, key: string, index: number) =>
+  moveEntries(entries, (path) => movePath(path, (at, i) => {
+    if (at !== key || i < index) return i;
+    return i > index ? i - 1 : undefined;
+  }));
+
+export function removeAnswer(state: FillState, key: string, index: number): FillState {
+  const answers = withoutOccurrence(state.answers, key, index);
+  answers[key] = answers[key].filter((_, i) => i !== index);
+  return { answers, groups: withoutOccurrence(state.groups, key, index) };
+}
 
 /** Initial answers (answerOption.initialSelected, item.initial[x]) for a new response. */
 export function initialState(q: Questionnaire): FillState {
@@ -394,9 +433,7 @@ export function enabledPath(q: Questionnaire, key: string, s: FillState, seen = 
 const filled = (a: Answer) => { const v = valueOf(a); return v != null && (typeof v === "string" ? v.trim() !== "" : true) && !(typeof v === "number" && Number.isNaN(v)); };
 
 /** Turn the fill state into QuestionnaireResponse items. Hidden questions and empty answers are left out. */
-export function buildItems(q: Questionnaire, s: FillState, env?: FillEnv, all = false): QRItem[] {
-  return projectItems(q, s, env, all);
-}
+export const buildItems = (q: Questionnaire, s: FillState, env?: FillEnv, all = false): QRItem[] => projectItems(q, s, env, all);
 
 interface Instance { item: QItem; key: string; row?: QRItem }
 
@@ -485,7 +522,19 @@ export function applyCalculated(q: Questionnaire, s: FillState, ctx: LaunchConte
   }
 }
 
-/** The same, for callers that refuse a response outright: throws an ExprError. */
+/** Calculate for a form being filled in. If that fails, keep the answers as they were and say why. */
+export function tryCalculation(previous: FillState, calculate: () => FillState) {
+  try {
+    const next = calculate();
+    if (next.calculationError) return { state: previous, calculationError: next.calculationError.message };
+    return { state: next, calculationError: "" };
+  } catch (error) {
+    if (!(error instanceof ExprError)) throw error;
+    return { state: previous, calculationError: error.message };
+  }
+}
+
+/** applyCalculated for callers that refuse a response outright: throws an ExprError. */
 export const calculate = (q: Questionnaire, s: FillState, ctx: LaunchContext = {}): FillState => calculateFrom(q, s, ctx).state;
 
 /** Repeating calculated questions with questions under them. Their answers can move, and those below move along. */
@@ -515,7 +564,7 @@ export function calculateFrom(
   for (let pass = 0; parents.size; pass++) {
     const moves = new Map<string, Map<number, number>>();
     for (const [key, old] of Object.entries(occurrences)) {
-      if (!parents.has(key.slice(key.lastIndexOf("/") + 1))) continue;
+      if (!parents.has(linkIdOf(key))) continue;
       const now = next.answers[key] ?? [];
       if (JSON.stringify(old) === JSON.stringify(now)) continue;
       spend({ nodes: 1, spent: budget.spent += old.length + now.length }, 0);
@@ -523,16 +572,16 @@ export function calculateFrom(
     }
     if (!moves.size) break;
     if (pass > parents.size) throw new ExprError("Calculated repeating answers did not converge", "");
-    /** Where an entry goes: undefined if the answer it belongs to is gone. Moves the outermost changed parent. */
-    const target = (path: string): { path?: string; moved: boolean } => {
-      for (const match of path.matchAll(/#(\d+)\//g)) {
-        const key = path.slice(0, match.index);
-        const indices = moves.get(key);
-        if (!indices) continue;
-        const index = indices.get(+match[1]);
-        return { moved: true, path: index === undefined ? undefined : instancePrefix(key, index) + path.slice(match.index + match[0].length - 1) };
-      }
-      return { path, moved: false };
+    /** Where an entry goes: no path if the answer it belongs to is gone. Moves the outermost changed parent. */
+    const target = (path: string) => {
+      let moved = false;
+      const to = movePath(path, (key, index) => {
+        const indices = moved ? undefined : moves.get(key);
+        if (!indices) return index;
+        moved = true;
+        return indices.get(index);
+      });
+      return { path: to, moved };
     };
     // Children calculated so far may have been worked out beside the wrong parent: move them as they
     // were given, and calculate again.
@@ -586,6 +635,19 @@ export function answerMoves(was: Answer[], now: Answer[]): Map<number, number> {
     if (prior < Infinity) moves.set(prior, index);
   });
   return moves;
+}
+
+/**
+ * Paths of entries under calculated parents, as the parents' answers stand in `now` instead of `was`.
+ * Undefined if the answer an entry belongs to is gone.
+ */
+export function followParents(parents: Set<string>, was: Record<string, Answer[]>, now: Record<string, Answer[]>) {
+  const moves = new Map<string, Map<number, number>>();
+  return (path: string) => movePath(path, (key, index, to) => {
+    if (!parents.has(linkIdOf(key))) return index;
+    if (!moves.has(key)) moves.set(key, answerMoves(was[key] ?? [], now[to] ?? []));
+    return moves.get(key)!.get(index);
+  });
 }
 
 /** One run of every calculatedExpression until nothing changes. `budget` is shared by the runs of one form. */
@@ -674,24 +736,25 @@ export function validateState(q: Questionnaire, s: FillState, env?: FillEnv, opt
       const key = keyOf(prefix, d.linkId);
       if (!settleEnabled(q, d, key, s, new Set(), e)) continue;
       const label = d.text || d.linkId;
+      const report = (message: string) => errs.push({ key, linkId: d.linkId, label, message });
       if (d.type === "group") {
         const n = d.repeats ? instanceCount(s, key) : 1;
         let answered = false;
         for (let k = 0; k < n; k++) answered = visit(d.item, instancePrefix(key, k)) || answered;
-        if (!options.partial && d.required && !answered) errs.push({ key, linkId: d.linkId, label, message: `Answer at least one question in “${label}”` });
+        if (!options.partial && d.required && !answered) report(`Answer at least one question in “${label}”`);
         any ||= answered;
         continue;
       }
       const answers = (s.answers[key] || []).filter(filled);
       if (answers.length) any = true;
-      if ((s.answers[key] || []).some((a) => Number.isNaN(valueOf(a)))) errs.push({ key, linkId: d.linkId, label, message: `“${label}” must be a number` });
-      if (!options.partial && d.required && !answers.length) errs.push({ key, linkId: d.linkId, label, message: `“${label}” is required` });
+      if ((s.answers[key] || []).some((a) => Number.isNaN(valueOf(a)))) report(`“${label}” must be a number`);
+      if (!options.partial && d.required && !answers.length) report(`“${label}” is required`);
       for (const a of answers) {
         const v = valueOf(a);
-        if (d.type === "time" && !/^([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d+)?$/.test(a.valueTime || "")) errs.push({ key, linkId:d.linkId,label,message:"Enter a valid time." });
-        if (d.type === "integer" && !Number.isInteger(v)) errs.push({ key, linkId: d.linkId, label, message: `“${label}” must be a whole number` });
-        if (d.type === "url" && !/^[a-z][a-z0-9+.-]*:\S+$/i.test(String(v))) errs.push({ key, linkId: d.linkId, label, message: `“${label}” must be a web address, like https://example.org` });
-        if (d.maxLength && typeof v === "string" && v.length > d.maxLength) errs.push({ key, linkId: d.linkId, label, message: `“${label}” must be at most ${d.maxLength} characters` });
+        if (d.type === "time" && !/^([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d+)?$/.test(a.valueTime || "")) report("Enter a valid time.");
+        if (d.type === "integer" && !Number.isInteger(v)) report(`“${label}” must be a whole number`);
+        if (d.type === "url" && !/^[a-z][a-z0-9+.-]*:\S+$/i.test(String(v))) report(`“${label}” must be a web address, like https://example.org`);
+        if (d.maxLength && typeof v === "string" && v.length > d.maxLength) report(`“${label}” must be at most ${d.maxLength} characters`);
       }
       // A choice answer must be one of the choices (answerOption or answerExpression); "choice or other" also takes text.
       if (d.type === "choice" || d.type === "open-choice") {
@@ -699,7 +762,7 @@ export function validateState(q: Questionnaire, s: FillState, env?: FillEnv, opt
         if (opts.length || itemExpression(d, "answerExpression")) for (const a of answers) {
           if (d.type === "open-choice" && a.valueString != null) continue;
           const hit = opts.some((o) => sameAnswer(a, optionAnswer(o)));
-          if (!hit) errs.push({ key, linkId: d.linkId, label, message: `“${answerText(a)}” is not one of the choices for “${label}”` });
+          if (!hit) report(`“${answerText(a)}” is not one of the choices for “${label}”`);
         }
       }
       const values = s.answers[key] || [];

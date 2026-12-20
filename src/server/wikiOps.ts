@@ -3,9 +3,8 @@
 import { createHash } from "node:crypto";
 import { EXT, SYS_SPACE_KEY, TRACKERS_QUERY, joinTrackers } from "../model";
 import { EXT_PAGE, compositionToPage, contentOf, draftComposition, draftIdOf, fhirSections, isDraft, isPageResource, markdownToSections, pageTypeOf, publishedFrom, sectionsToMarkdown } from "../wiki/model";
-import { applyData, dataOn, docHash, richFieldUrl, structuredSurrounding, structuredToSections, type StructuredData } from "../wiki/structured";
+import { answersById, applyData, dataOn, docHash, isProse, snapshotOf, structuredToSections, type StructuredData, type StructuredSnapshot } from "../wiki/structured";
 import { keepsAnswers, keepsChanges, merge3, mergeAnswers, mergeCopies } from "../wiki/merge";
-import type { StructuredSnapshot } from "../wiki/structuredDoc";
 import { archivedAs, archiveRoot } from "../wiki/archive";
 import { descendants, transferSummary } from "../wiki/transfer";
 import { branchIds, placements, placed, type Placement } from "../wiki/placement";
@@ -42,36 +41,40 @@ const pageLinksOf = (c: any) =>
       text: e.extension?.find((x: any) => x.url === "text")?.valueString,
     }));
 
-function editStructuredResource(
-  resource: any,
-  edit: (md: string) => string | undefined,
-): any | undefined {
-  const data = dataOn(resource);
-  if (!data) return undefined;
-  const nextData: StructuredData = structuredClone(data);
-  const sur = structuredSurrounding(compositionToPage(resource));
+const snapshotOfResource = (c: any): StructuredSnapshot | undefined => (c && dataOn(c) ? snapshotOf(compositionToPage(c)) : undefined);
+
+const fhirJson = (headers: Record<string, string> = {}) => new Headers({ "content-type": "application/fhir+json", ...headers });
+const isConflict = (res: Response) => res.status === 409 || res.status === 412;
+
+/** A write of a page or draft as it was read, with this content instead. */
+function putPage(read: any, resource: any, rest: Partial<Write>): Write {
+  return { method: "PUT", type: "Composition", id: read.id, resource, ifMatch: `W/"${read.meta.versionId}"`, ...rest };
+}
+
+/**
+ * A page or draft with `edit` applied to all its Markdown: its sections, or its prose fields and the
+ * text around the form. `edit` returns undefined to leave a text as it is. Undefined if nothing changed.
+ */
+function editPage(resource: any, edit: (md: string) => string | undefined): any | undefined {
+  const { meta: _m, ...rest } = resource;
   let changed = false;
-  let before = sur.before;
-  let after = sur.after;
-  const nextBefore = before ? edit(before) : undefined;
-  if (nextBefore != null && nextBefore !== before) { before = nextBefore; changed = true; }
-  const nextAfter = after ? edit(after) : undefined;
-  if (nextAfter != null && nextAfter !== after) { after = nextAfter; changed = true; }
-  for (const item of nextData.qr.item ?? []) {
-    const isProse = Boolean(item.extension?.some((e: any) => e.url === richFieldUrl));
-    if (!isProse) continue;
-    const cur = item.answer?.[0]?.valueString;
-    if (typeof cur !== "string") continue;
-    const next = edit(cur);
-    if (next != null && next !== cur) {
-      item.answer[0] = { valueString: next };
-      changed = true;
-    }
+  const apply = (md: string) => {
+    const next = edit(md) ?? md;
+    if (next !== md) changed = true;
+    return next;
+  };
+  const page = structuredClone(snapshotOfResource(resource));
+  if (!page) {
+    const section = editSections(resource.section ?? [], apply);
+    return changed ? { ...rest, section } : undefined;
+  }
+  const before = page.before && apply(page.before), after = page.after && apply(page.after);
+  for (const item of page.data.qr.item ?? []) {
+    const text = item.answer?.[0]?.valueString;
+    if (isProse(item) && typeof text === "string") item.answer[0] = { valueString: apply(text) };
   }
   if (!changed) return undefined;
-  const { meta: _m, ...rest } = resource;
-  const nextSections = fhirSections(structuredToSections(nextData, before, after));
-  return applyData({ ...rest, section: nextSections }, nextData);
+  return applyData({ ...rest, section: fhirSections(structuredToSections(page.data, before, after)) }, page.data);
 }
 
 /** Merge an externally saved version into the room's content: answers and the Markdown around the form. */
@@ -83,8 +86,7 @@ function mergeStructuredData(
   late = false,
 ): StructuredSnapshot {
   const data: StructuredData = structuredClone(local.data);
-  const answers = (x?: StructuredSnapshot) => new Map<string, any[]>((x?.data.qr.item ?? []).map((i: any) => [i.linkId, i.answer ?? []]));
-  const was = answers(base), theirs = answers(existing);
+  const was = answersById(base?.data), theirs = answersById(existing.data);
   // Without the common version nobody can say who changed what: keep the room's text, else the saved one.
   // `late`: the saved version is an editor's own newer save, so it wins where both changed the same thing.
   const text = (b: string | undefined, l: string, e: string) =>
@@ -95,7 +97,7 @@ function mergeStructuredData(
     const b = base ? was.get(item.linkId) ?? [] : undefined;
     const cur: any[] = item.answer ?? [];
     let next: any[];
-    if (item.extension?.some((e: any) => e.url === richFieldUrl)) {
+    if (isProse(item)) {
       const str = text(b && (b[0]?.valueString ?? ""), cur[0]?.valueString ?? "", ext[0]?.valueString ?? "");
       next = str ? [{ valueString: str }] : [];
     } else {
@@ -116,20 +118,19 @@ type RoomSnapshot = Parameters<DocPersist>[1];
 
 /** Whether the snapshot has every change that the saved version `later` made to `base`. */
 function hasChangesOf(snap: RoomContent, base: any, later: any): boolean {
-  const was = snapshotOf(base), is = snapshotOf(later);
+  const was = snapshotOfResource(base), is = snapshotOfResource(later);
   if (Boolean(is) !== Boolean(snap.structured)) return false;
   if (later.title !== base?.title && snap.title !== later.title) return false;
   if (!is || !snap.structured) {
     const text = (c: any) => (c && !dataOn(c) ? sectionsToMarkdown(compositionToPage(c).sections) : "");
     return keepsChanges(text(base), text(later), sectionsToMarkdown(markdownToSections(snap.markdown)));
   }
-  const answers = (x?: StructuredData) => new Map<string, any[]>((x?.qr.item ?? []).map((i: any) => [i.linkId, i.answer ?? []]));
-  const b = answers(was?.data), now = answers(snap.structured);
+  const b = answersById(was?.data), now = answersById(snap.structured);
   return keepsChanges(was?.before ?? "", is.before, snap.before ?? "") &&
     keepsChanges(was?.after ?? "", is.after, snap.after ?? "") &&
     (is.data.qr.item ?? []).every((i: any) => {
       const prior = b.get(i.linkId) ?? [], saved = i.answer ?? [], cur = now.get(i.linkId) ?? [];
-      return i.extension?.some((e: any) => e.url === richFieldUrl)
+      return isProse(i)
         ? keepsChanges(prior[0]?.valueString ?? "", saved[0]?.valueString ?? "", cur[0]?.valueString ?? "")
         : keepsAnswers(prior, saved, cur);
     });
@@ -138,47 +139,14 @@ function hasChangesOf(snap: RoomContent, base: any, later: any): boolean {
 const lineageOf = (c: any): string | undefined =>
   c?.extension?.find((e: any) => e.url === EXT_PAGE.lineage)?.valueString;
 
-const snapshotOf = (c: any): StructuredSnapshot | undefined => {
-  const data = c && dataOn(c);
-  return data && { data, ...structuredSurrounding(compositionToPage(c)) };
-};
-
-function editSections(sections: any[], edit: (md: string) => string | undefined): any[] | undefined {
-  for (let i = 0; i < sections.length; i++) {
-    const s = sections[i];
-    const md = (s.extension || []).find((e: any) => e.url === EXT_PAGE.markdown)?.valueMarkdown;
-    const next = md != null ? edit(md) : undefined;
-    if (next != null && next !== md) {
-      const copy = structuredClone(sections);
-      copy[i].extension = copy[i].extension.map((e: any) =>
-        e.url === EXT_PAGE.markdown ? { ...e, valueMarkdown: next } : e,
-      );
-      return copy;
-    }
-    if (s.section) {
-      const sub = editSections(s.section, edit);
-      if (sub) {
-        const copy = structuredClone(sections);
-        copy[i].section = sub;
-        return copy;
-      }
-    }
-  }
-}
-
-function editAllSections(sections: any[], edit: (md: string) => string): any[] {
-  return sections.map((s) => ({
+const editSections = (sections: any[], edit: (md: string) => string): any[] =>
+  sections.map((s) => ({
     ...s,
-    ...(s.extension
-      ? {
-          extension: s.extension.map((e: any) =>
-            e.url === EXT_PAGE.markdown ? { ...e, valueMarkdown: edit(e.valueMarkdown ?? "") } : e,
-          ),
-        }
-      : {}),
-    ...(s.section ? { section: editAllSections(s.section, edit) } : {}),
+    ...(s.extension && {
+      extension: s.extension.map((e: any) => (e.url === EXT_PAGE.markdown ? { ...e, valueMarkdown: edit(e.valueMarkdown ?? "") } : e)),
+    }),
+    ...(s.section && { section: editSections(s.section, edit) }),
   }));
-}
 
 export interface WikiOpsDeps {
   store: FhirStore;
@@ -291,14 +259,9 @@ export function createWikiOps(d: WikiOpsDeps) {
     ] as string[];
     const res = await d.getPipeline().send(
       [
-        {
-          method: "PUT",
-          type: "Composition",
-          id: pageId,
-          resource: publishedFrom(page, draft, p.practitioner, undefined, summary),
-          ifMatch: `W/"${page.meta.versionId}"`,
+        putPage(page, publishedFrom(page, draft, p.practitioner, undefined, summary), {
           publishing: { contributors, draft: `Composition/${draft.id}/_history/${draft.meta.versionId}` },
-        },
+        }),
       ],
       p,
       true,
@@ -425,7 +388,7 @@ export function createWikiOps(d: WikiOpsDeps) {
         ],
       },
       200,
-      new Headers({ "content-type": "application/fhir+json", "cache-control": "private, no-store" }),
+      fhirJson({ "cache-control": "private, no-store" }),
     );
   }
 
@@ -484,21 +447,16 @@ export function createWikiOps(d: WikiOpsDeps) {
         ) {
           throw new Denied(409, "The branch changed. Review it again.", "conflict");
         }
-        writes.push({
-          method: "PUT",
-          type: "Composition",
-          id: r.id,
-          resource: archivedAs(data, restore ? undefined : id),
-          ifMatch: 'W/"' + meta.versionId + '"',
+        writes.push(putPage(r, archivedAs(data, restore ? undefined : id), {
           archiving: true,
           placing: true,
           editing: (restore ? "Restore" : "Archive") + " branch Composition/" + id,
-        });
+        }));
       }
     }
     const res = await d.getPipeline().send(writes, p, false);
     if (!res.ok) return res;
-    return d.fhirResponse(await d.read("Composition/" + id), 200, new Headers({ "content-type": "application/fhir+json" }));
+    return d.fhirResponse(await d.read("Composition/" + id), 200, fhirJson());
   }
 
   async function movePage(id: string, body: any, p: Principal, match: string | null) {
@@ -592,15 +550,10 @@ export function createWikiOps(d: WikiOpsDeps) {
             if (r !== page && (compositionToPage(r).draftOf !== loc.id || r.subject?.reference !== expected)) {
               throw new Denied(409, "Draft identity conflict", "conflict");
             }
-            const { meta, ...data } = r;
+            const { meta: _m, ...data } = r;
             const resource = placed(data, loc);
             if (moving) resource.subject = { reference: destination };
-            writes.push({
-              method: "PUT",
-              type: "Composition",
-              id: r.id,
-              resource,
-              ifMatch: `W/"${meta.versionId}"`,
+            writes.push(putPage(r, resource, {
               placing: true,
               transferring: moving,
               editing: moving
@@ -608,7 +561,7 @@ export function createWikiOps(d: WikiOpsDeps) {
                 : loc.id === id
                   ? `Move under ${parent || "space root"}${before ? " before " + before : last ? " at end" : ""}`
                   : "Keep sibling order while placing Composition/" + id,
-            });
+            }));
           }
         }
       }
@@ -647,7 +600,7 @@ export function createWikiOps(d: WikiOpsDeps) {
             ],
           },
           200,
-          new Headers({ "content-type": "application/fhir+json" }),
+          fhirJson(),
         );
       }
       if (!review || review !== fingerprint) {
@@ -657,7 +610,7 @@ export function createWikiOps(d: WikiOpsDeps) {
     let res = await d.getPipeline().send(writes, p, false);
     // Within-space $move only takes If-Match for the published page; if a concurrent co-edit
     // autosave bumped a draft's versionId mid-move, retry once while the published page still matches.
-    if (!res.ok && !transfer && (res.status === 409 || res.status === 412)) {
+    if (!res.ok && !transfer && isConflict(res)) {
       const latestPage = await d.read("Composition/" + id);
       if (latestPage && match === `W/"${latestPage.meta?.versionId}"`) {
         const retried = await buildMoveWrites();
@@ -665,7 +618,7 @@ export function createWikiOps(d: WikiOpsDeps) {
       }
     }
     if (!res.ok) return res;
-    return d.fhirResponse(await d.read("Composition/" + id), 200, new Headers({ "content-type": "application/fhir+json" }));
+    return d.fhirResponse(await d.read("Composition/" + id), 200, fhirJson());
   }
 
   async function tickItem(pageId: string, body: any, p: Principal): Promise<Response> {
@@ -679,9 +632,9 @@ export function createWikiOps(d: WikiOpsDeps) {
     }
     const boxes = (res: any, text: string) => {
       let count = 0;
-      editSections(res.section || [], (md) => {
+      editSections(res.section ?? [], (md) => {
         count += checklistItems(md, () => undefined).filter((x) => x.text === text).length;
-        return undefined;
+        return md;
       });
       return count;
     };
@@ -689,13 +642,7 @@ export function createWikiOps(d: WikiOpsDeps) {
       if (boxes(res, text) !== 1) {
         throw new Denied(409, "This checkbox cannot be uniquely identified. Edit it directly on the page.", "conflict");
       }
-      if (dataOn(res)) {
-        return editStructuredResource(res, (md) => tickInMarkdown(md, text, done));
-      }
-      const nextSections = editSections(res.section || [], (md) => tickInMarkdown(md, text, done));
-      if (!nextSections) return undefined;
-      const { meta: _m, ...rest } = res;
-      return { ...rest, section: nextSections };
+      return editPage(res, (md) => tickInMarkdown(md, text, done));
     };
     for (let attempt = 0; ; attempt++) {
       const page = await d.read(`Composition/${pageId}`);
@@ -716,16 +663,12 @@ export function createWikiOps(d: WikiOpsDeps) {
       const draftState = !draft ? "none" : draftText === undefined ? "missing" : nextDraft ? "ticked" : "unchanged";
       const what = `${done ? "tick" : "untick"}: ${it.text}${draftState === "missing" ? " (the draft no longer has this item; left alone)" : ""}`;
       const writes: Write[] = [];
-      if (nextPage) {
-        writes.push({ method: "PUT", type: "Composition", id: pageId, resource: nextPage, ifMatch: `W/"${page.meta.versionId}"`, editing: what });
-      }
-      if (nextDraft) {
-        writes.push({ method: "PUT", type: "Composition", id: draft.id, resource: nextDraft, ifMatch: `W/"${draft.meta.versionId}"`, editing: what });
-      }
+      if (nextPage) writes.push(putPage(page, nextPage, { editing: what }));
+      if (nextDraft) writes.push(putPage(draft, nextDraft, { editing: what }));
       if (writes.length) {
         const res = await d.getPipeline().send(writes, p, false);
         // An autosave of the open draft can land between the read and the write: read it again.
-        if ((res.status === 409 || res.status === 412) && attempt < 2) continue;
+        if (isConflict(res) && attempt < 2) continue;
         if (!res.ok) return res;
       }
       // Tick the open co-editing room too, so its next autosave doesn't revert the box. The room can
@@ -748,7 +691,7 @@ export function createWikiOps(d: WikiOpsDeps) {
       return d.fhirResponse(
         writes.length ? await d.read(`Composition/${pageId}`) : page,
         200,
-        new Headers({ "content-type": "application/fhir+json", "x-stoke-tick-draft": draftState }),
+        fhirJson({ "x-stoke-tick-draft": draftState }),
       );
     }
   }
@@ -798,22 +741,14 @@ export function createWikiOps(d: WikiOpsDeps) {
       liveDraftDocs = new Set(targets.map((t) => `Composition/${isDraft(t) ? t.id : draftIdOf(t.id)}`));
       const writes: Write[] = [];
       for (const t of targets) {
-        if (dataOn(t)) {
-          const updated = editStructuredResource(t, edit);
-          if (!updated) continue;
-          writes.push({ method: "PUT", type: "Composition", id: t.id, resource: updated, ifMatch: `W/"${t.meta.versionId}"`, editing: what });
-          continue;
-        }
-        const next = editAllSections(t.section || [], edit);
-        if (JSON.stringify(next) === JSON.stringify(t.section || [])) continue;
-        const { meta: _m, ...rest } = t;
-        writes.push({ method: "PUT", type: "Composition", id: t.id, resource: { ...rest, section: next }, ifMatch: `W/"${t.meta.versionId}"`, editing: what });
+        const updated = editPage(t, edit);
+        if (updated) writes.push(putPage(t, updated, { editing: what }));
       }
       changedCount = writes.length;
       if (!writes.length) break;
       const res = await d.getPipeline().send(writes, p, false);
       if (res.ok) break;
-      if ((res.status === 409 || res.status === 412) && attempt < 2) continue;
+      if (isConflict(res) && attempt < 2) continue;
       return res;
     }
     // Propagate the rename transform into any active live WebSocket co-editing rooms via minimal
@@ -826,7 +761,7 @@ export function createWikiOps(d: WikiOpsDeps) {
     return d.fhirResponse(
       { resourceType: "Parameters", parameter: [{ name: "changed", valueInteger: changedCount }] },
       200,
-      new Headers({ "content-type": "application/fhir+json" }),
+      fhirJson(),
     );
   }
 
@@ -911,15 +846,14 @@ export function createWikiOps(d: WikiOpsDeps) {
     const source = draft ?? (await d.read(`Composition/${id.replace(/-draft$/, "")}`));
     if (!source || !isPageResource(source)) return undefined;
     const parsed = compositionToPage(source);
-    const structured = dataOn(source) ?? null;
-    const sur = structured ? structuredSurrounding(parsed) : undefined;
+    const structured = snapshotOf(parsed);
     return {
       title: parsed.title,
       markdown: structured ? "" : sectionsToMarkdown(parsed.sections),
-      structured,
-      before: sur?.before,
-      after: sur?.after,
-      ...(structured ? { repeats: await formRepeats(structured) } : {}),
+      structured: structured?.data ?? null,
+      before: structured?.before,
+      after: structured?.after,
+      ...(structured ? { repeats: await formRepeats(structured.data) } : {}),
       base: `Composition/${source.id}/_history/${source.meta?.versionId ?? "1"}`,
     };
   }
@@ -938,15 +872,11 @@ export function createWikiOps(d: WikiOpsDeps) {
       // never recreate it from an in-flight autosave.
       if (!existing && snap.base?.startsWith(draftPrefix)) return undefined;
 
-      let title = snap.title;
-      let markdown = snap.markdown;
-      let structured = snap.structured;
-      let mergedTitle: string | undefined;
-      let mergedMarkdown: string | undefined;
-      let before = snap.before ?? "";
-      let after = snap.after ?? "";
-      let mergedLate = false;
-      let merged: { mergedStructured: StructuredData; mergedBefore: string; mergedAfter: string } | undefined;
+      let { title, markdown } = snap;
+      let structured: StructuredSnapshot | null =
+        snap.structured && { data: snap.structured, before: snap.before ?? "", after: snap.after ?? "" };
+      // What the save has that the room doesn't, for the room to take over.
+      const merged: Partial<DocSaved> = {};
 
       const existingRef = existing?.meta?.versionId ? `${draftPrefix}${existing.meta.versionId}` : undefined;
       if (existing && snap.base && existingRef !== snap.base) {
@@ -955,14 +885,15 @@ export function createWikiOps(d: WikiOpsDeps) {
         const common = await commonVersion(id, existing, snap);
         if (common === "stale") return { stale: existingRef!, base: snap.base, hash: "" };
         const { base: baseDoc, late } = common;
-        mergedLate = late;
+        if (late) merged.late = true;
         const existingParsed = compositionToPage(existing);
-        const existingStructured = snapshotOf(existing);
+        const existingStructured = snapshotOf(existingParsed);
+        const baseStructured = snapshotOfResource(baseDoc);
         // Form answers and free text can't be merged. If the saved draft changed kind and this room
         // didn't, keep the saved one and let the room's editors open it.
         if (
           Boolean(existingStructured) !== Boolean(structured) &&
-          (!baseDoc || Boolean(snapshotOf(baseDoc)) !== Boolean(existingStructured))
+          (!baseDoc || Boolean(baseStructured) !== Boolean(existingStructured))
         ) {
           throw Object.assign(
             new Error(
@@ -974,40 +905,29 @@ export function createWikiOps(d: WikiOpsDeps) {
           );
         }
         if (baseDoc?.title && existingParsed.title !== baseDoc.title && (late || title === baseDoc.title)) {
-          title = existingParsed.title;
-          mergedTitle = title;
+          title = merged.mergedTitle = existingParsed.title;
         }
         if (structured && existingStructured) {
-          const m = mergeStructuredData(snapshotOf(baseDoc), { data: structured, before, after }, existingStructured, await formRepeats(structured), late);
-          if (docHash("", "", m) !== docHash("", "", { data: structured, before, after })) {
-            structured = m.data;
-            before = m.before;
-            after = m.after;
-            merged = { mergedStructured: m.data, mergedBefore: before, mergedAfter: after };
+          const next = mergeStructuredData(baseStructured, structured, existingStructured, await formRepeats(structured.data), late);
+          if (docHash("", "", next) !== docHash("", "", structured)) {
+            structured = next;
+            Object.assign(merged, { mergedStructured: next.data, mergedBefore: next.before, mergedAfter: next.after });
           }
         } else if (!structured && !existingStructured && (baseDoc || late)) {
           const baseMd = baseDoc ? sectionsToMarkdown(compositionToPage(baseDoc).sections) : "";
-          const existingMd = sectionsToMarkdown(existingParsed.sections);
-          const next = (late ? mergeCopies : merge3)(baseMd, markdown, existingMd);
-          if (next !== markdown) mergedMarkdown = markdown = next;
+          const next = (late ? mergeCopies : merge3)(baseMd, markdown, sectionsToMarkdown(existingParsed.sections));
+          if (next !== markdown) markdown = merged.mergedMarkdown = next;
         }
       }
 
-      const nextSections = structured
-        ? structuredToSections(structured, before, after)
-        : markdownToSections(markdown);
       const content = {
         title,
-        sections: nextSections,
+        sections: structured ? structuredToSections(structured.data, structured.before, structured.after) : markdownToSections(markdown),
         parent: parsedPage.parent,
         order: parsedPage.order,
-        structured,
+        structured: structured?.data ?? null,
       };
-      let resource = draftComposition(page, content, existing ?? undefined);
-      if (structured !== undefined) {
-        resource = applyData(resource, structured);
-      }
-      const ifMatch = existing?.meta?.versionId ? `W/"${existing.meta.versionId}"` : undefined;
+      const resource = applyData(draftComposition(page, content, existing ?? undefined), content.structured);
       const res = await d.getPipeline().send(
         [
           {
@@ -1015,7 +935,7 @@ export function createWikiOps(d: WikiOpsDeps) {
             type: "Composition",
             id,
             resource,
-            ifMatch,
+            ifMatch: existing?.meta?.versionId ? `W/"${existing.meta.versionId}"` : undefined,
             lineage: snap.lineage,
             coauthors: snap.contributors,
           },
@@ -1024,7 +944,7 @@ export function createWikiOps(d: WikiOpsDeps) {
         true,
       );
       if (!res.ok) {
-        if ((res.status === 409 || res.status === 412) && attempt === 0) continue;
+        if (isConflict(res) && attempt === 0) continue;
         const body = await res.json().catch(() => undefined);
         throw Object.assign(
           new Error(body?.issue?.[0]?.diagnostics || `Draft save failed (HTTP ${res.status})`),
@@ -1032,18 +952,9 @@ export function createWikiOps(d: WikiOpsDeps) {
         );
       }
       const saved = await res.json().catch(() => undefined);
-      const version = saved?.meta?.versionId ?? "1";
-      const hash = docHash(
-        title,
-        structured ? "" : markdown,
-        structured ? { data: structured, before, after } : null,
-      );
       return {
-        base: `Composition/${id}/_history/${version}`,
-        hash,
-        ...(mergedLate ? { late: true } : {}),
-        ...(mergedTitle !== undefined ? { mergedTitle } : {}),
-        ...(mergedMarkdown !== undefined ? { mergedMarkdown } : {}),
+        base: `${draftPrefix}${saved?.meta?.versionId ?? "1"}`,
+        hash: docHash(title, structured ? "" : markdown, structured),
         ...merged,
       };
     }

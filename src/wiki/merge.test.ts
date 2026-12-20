@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import * as Y from "yjs";
 import { IDLE_MS, MAX_MS, MIN_GAP_MS, applyEdits, checkpointDue, keepsAnswers, keepsChanges, leaderOf, merge3, mergeAnswers, threeWay, mergeCopies, textDiff } from "./merge";
-import { applyToText, mergeStructuredFields, seedDoc, snapshotStructuredFields } from "./coedit";
+import { seedDoc } from "./coedit";
 import { richFieldUrl, type StructuredData } from "./structured";
-import { fieldAnswers, seedStructuredDoc } from "./structuredDoc";
+import { applyToText, fieldAnswers, mergeFields, seedStructuredDoc, snapshotFields } from "./structuredDoc";
 
 describe("threeWay", () => {
   test("theirs only: ours becomes theirs", () => {
@@ -157,21 +157,20 @@ test("mergeStructuredFields preserves unsaved prose and scalar edits across serv
 
   const baseDoc = new Y.Doc();
   Y.applyUpdate(baseDoc, seedDoc("Minutes", "", "lin-1", makeData("Line 1\nLine 2", "draft")));
-  const baseSnap = snapshotStructuredFields(baseDoc)!;
+  const baseSnap = snapshotFields(baseDoc)!;
 
   // Local browser edited summary line 1 and status while server crashed
   const localDoc = new Y.Doc();
   Y.applyUpdate(localDoc, Y.encodeStateAsUpdate(baseDoc));
   (localDoc.getMap("fields").get("summary") as Y.Text).insert(6, " LOCAL");
   localDoc.getMap("fields").set("status", [{ valueString: "reviewed" }]);
-  const localSnap = snapshotStructuredFields(localDoc)!;
+  const localSnap = snapshotFields(localDoc)!;
 
   // Fresh server lineage already has peer's edit on line 2
   const serverDoc = new Y.Doc();
   Y.applyUpdate(serverDoc, seedDoc("Minutes", "", "lin-2", makeData("Line 1\nLine 2 PEER", "draft")));
-  const serverSnap = snapshotStructuredFields(serverDoc)!;
 
-  const changed = mergeStructuredFields(serverDoc, baseSnap, serverSnap, localSnap);
+  const changed = mergeFields(serverDoc, baseSnap, localSnap);
   expect(changed).toBe(true);
   expect((serverDoc.getMap("fields").get("summary") as Y.Text).toString()).toBe("Line 1 LOCAL\nLine 2 PEER");
   expect(fieldAnswers(serverDoc, "status")).toEqual([{ valueString: "reviewed" }]);
@@ -196,18 +195,17 @@ test("H9: mergeStructuredFields preserves concurrent additions to a repeating ty
   });
   const baseDoc = new Y.Doc();
   Y.applyUpdate(baseDoc, seedDoc("Minutes", "", "lin-1", makeTags(["alpha"])));
-  const baseSnap = snapshotStructuredFields(baseDoc)!;
+  const baseSnap = snapshotFields(baseDoc)!;
 
   const localDoc = new Y.Doc();
   Y.applyUpdate(localDoc, Y.encodeStateAsUpdate(baseDoc));
   localDoc.getMap("fields").set("tags", [{ valueString: "alpha" }, { valueString: "local-tag" }]);
-  const localSnap = snapshotStructuredFields(localDoc)!;
+  const localSnap = snapshotFields(localDoc)!;
 
   const serverDoc = new Y.Doc();
   Y.applyUpdate(serverDoc, seedDoc("Minutes", "", "lin-2", makeTags(["alpha", "peer-tag"])));
-  const serverSnap = snapshotStructuredFields(serverDoc)!;
 
-  expect(mergeStructuredFields(serverDoc, baseSnap, serverSnap, localSnap)).toBe(true);
+  expect(mergeFields(serverDoc, baseSnap, localSnap)).toBe(true);
   expect(fieldAnswers(serverDoc, "tags")).toEqual([
     { valueString: "alpha" },
     { valueString: "peer-tag" },
@@ -245,12 +243,12 @@ test("C2 H4: concurrent first additions to an empty field are both kept, unless 
   const snap = (tags: string[]) => {
     const d = new Y.Doc();
     Y.applyUpdate(d, seedDoc("T", "", "lin-1", data(tags)));
-    return snapshotStructuredFields(d)!;
+    return snapshotFields(d)!;
   };
   for (const [repeats, merged] of [[undefined, ["A", "B"]], [true, ["A", "B"]], [false, ["B"]]] as const) {
     const server = new Y.Doc();
     seedStructuredDoc(server, data(["A"]), {}, repeats === undefined ? {} : { tags: repeats });
-    expect(mergeStructuredFields(server, snap([]), snapshotStructuredFields(server)!, snap(["B"]))).toBe(true);
+    expect(mergeFields(server, snap([]), snap(["B"]))).toBe(true);
     expect(fieldAnswers(server, "tags")).toEqual(merged.map((valueString) => ({ valueString })));
   }
 });

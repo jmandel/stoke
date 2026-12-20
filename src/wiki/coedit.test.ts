@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as Y from "yjs";
 import { decodeWsFrame, encodeWsMeta, encodeWsSync, WS_SYNC_STEP1, WS_SYNC_STEP2, WS_SYNC_UPDATE } from "../live/doc";
-import { CoSession, mergeStructuredFields, seedDoc, snapshotStructuredFields } from "./coedit";
+import { CoSession, seedDoc } from "./coedit";
 import { compositionToPage, pageComposition } from "./model";
 import { applyData, docHash, richFieldUrl, structuredToSections, type StructuredData } from "./structured";
-import { fieldAnswers, readableStructuredDoc, seedStructuredDoc, setAnswers } from "./structuredDoc";
+import { fieldAnswers, mergeFields, readableStructuredDoc, seedStructuredDoc, setAnswers, snapshotFields } from "./structuredDoc";
 
 function makeStructuredPage(id: string, title: string, summary: string, tags: string[], versionId = "1") {
   const data: StructuredData = {
@@ -192,7 +192,7 @@ describe("CoSession Cycle 2 regressions", () => {
     s.makeDoc(seedDoc("Notes", text, s.lineage, structured));
     s.baseHash = s.currentHash();
     s.saved = s.synced = { title: "Notes", text };
-    s.savedFields = snapshotStructuredFields(s.ydoc);
+    s.savedFields = snapshotFields(s.ydoc);
     s.recordCurrentSnap();
     return s;
   };
@@ -383,7 +383,7 @@ describe("CoSession Cycle 2 regressions", () => {
       const s = session("", data(0));
       seedStructuredDoc(s.ydoc, data(0), {}, { x: false });
       s.baseHash = s.currentHash();
-      s.savedFields = snapshotStructuredFields(s.ydoc);
+      s.savedFields = snapshotFields(s.ydoc);
       s.page = pageWith(data(0));
       const waiting: ((r: Response) => void)[] = [];
       (globalThis as any).fetch = () => new Promise<Response>((r) => waiting.push(r));
@@ -409,7 +409,7 @@ describe("CoSession Cycle 2 regressions", () => {
       // Recovery in a new session on what was saved.
       const next = new Y.Doc();
       seedStructuredDoc(next, data(1), {}, { x: false });
-      mergeStructuredFields(next, s.savedFields, snapshotStructuredFields(next)!, snapshotStructuredFields(s.ydoc)!);
+      mergeFields(next, s.savedFields, snapshotFields(s.ydoc)!);
       expect(fieldAnswers(next, "x")).toEqual(value(2));
     });
 
@@ -421,7 +421,7 @@ describe("CoSession Cycle 2 regressions", () => {
       set(s, 2);
       s.base = { ref: "Composition/p1-draft/_history/3", title: "Notes", text: "" };
       s.baseHash = s.currentHash();
-      s.savedFields = snapshotStructuredFields(s.ydoc);
+      s.savedFields = snapshotFields(s.ydoc);
       await answer(stored(data(1), "2"));
       await done;
       expect(s.base.ref).toBe("Composition/p1-draft/_history/3");

@@ -5,6 +5,7 @@ import { usePageTools, type EditorMode } from "./PageTools";
 import { type CoSession } from "../../src/wiki/coedit";
 import {
   fieldRanges,
+  isProse,
   parseStructured,
   proseField,
   readableDocument,
@@ -530,9 +531,7 @@ export function StructuredCanvas({
       if (!read) return undefined;
       const fields = new Map<string, string>();
       for (const item of read.data.qr.item ?? []) {
-        const isProse = Boolean(item.extension?.some((e: any) => e.url?.endsWith("/structured-prose")));
-        if (isProse) fields.set(item.linkId, item.answer?.[0]?.valueString ?? "");
-        else fields.set(item.linkId, JSON.stringify(item.answer ?? []));
+        fields.set(item.linkId, isProse(item) ? (item.answer?.[0]?.valueString ?? "") : JSON.stringify(item.answer ?? []));
       }
       return {
         form: read.data.form,

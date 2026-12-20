@@ -1,14 +1,17 @@
 import { checkGuard } from "../../src/workflow/engine";
 import { pollBlock } from "../../src/workflow/poll";
 import { decisionDenial, errorMessage, errorStatus, workflowRestriction } from "./issueAccess";
-import { followParents, reconcileCalculated } from "./repeatedAnswers";
 import {
+  applyCalculated,
   buildItems,
   calculatedParents,
   fillEnv,
+  followParents,
   instanceCount,
   instancePrefix,
   keyOf,
+  linkIdOf,
+  moveEntries,
   stateFromResponse,
   validateState,
   valueOf,
@@ -141,7 +144,7 @@ export function effectiveAnswers(
     }
     merge(q.item ?? [], shared.q.item ?? []);
   }
-  const calculated = overrides ? applyOverrides(q, state, overrides, context) : reconcileCalculated(q, state, context);
+  const calculated = overrides ? applyOverrides(q, state, overrides, context) : applyCalculated(q, state, context);
   if (calculated.calculationError) {
     const item = buildItems(q, calculated, undefined, true);
     return { ...qr, status: "in-progress", item: item.length ? item : undefined, calculationError: calculated.calculationError };
@@ -153,10 +156,10 @@ export function effectiveAnswers(
 // Outermost first: an edit may change the calculated answers that deeper ones belong to.
 function applyOverrides(q: Questionnaire, state: FillState, overrides: RowOverrides, context: LaunchContext): FillState {
   const parents = calculatedParents(q);
-  const { depth } = followParents(parents, {}, {});
+  const depth = (path: string) => [...path.matchAll(/#\d+\//g)].filter((m) => parents.has(linkIdOf(path.slice(0, m.index)))).length;
   const deepest = Math.max(0, ...[...Object.keys(overrides.answers), ...Object.keys(overrides.groups)].map(depth));
   for (let level = 0; level <= deepest; level++) {
-    const { locate } = followParents(parents, overrides.parents, state.answers);
+    const locate = followParents(parents, overrides.parents, state.answers);
     const next: FillState = { answers: { ...state.answers }, groups: { ...state.groups } };
     for (const kind of ["answers", "groups"] as const) {
       for (const [path, value] of Object.entries<any>(overrides[kind])) {
@@ -164,7 +167,7 @@ function applyOverrides(q: Questionnaire, state: FillState, overrides: RowOverri
         if (to !== undefined) next[kind][to] = value;
       }
     }
-    state = reconcileCalculated(q, next, context);
+    state = applyCalculated(q, next, context);
   }
   return state;
 }
@@ -175,18 +178,12 @@ export function rowOverrides(q: Questionnaire, base: QuestionnaireResponse, edit
   const before = stateFromResponse(q, base),
     after = stateFromResponse(q, edited);
   const parents = calculatedParents(q);
-  const isParent = (key: string) => parents.has(key.slice(key.lastIndexOf("/") + 1));
   // An edit can reorder the calculated answers too. Compare what is under the same one.
-  const { locate } = followParents(parents, before.answers, after.answers);
-  const moved = <T>(entries: Record<string, T>) =>
-    Object.fromEntries(Object.entries(entries).flatMap(([path, value]) => {
-      const to = locate(path);
-      return to === undefined ? [] : [[to, value]];
-    })) as Record<string, T>;
-  const answers = moved(before.answers), groups = moved(before.groups);
+  const locate = followParents(parents, before.answers, after.answers);
+  const answers = moveEntries(before.answers, locate), groups = moveEntries(before.groups, locate);
   const delta: RowOverrides = { answers: {}, groups: {}, parents: {} };
   for (const k of new Set([...Object.keys(answers), ...Object.keys(after.answers)])) {
-    if (isParent(k)) {
+    if (parents.has(linkIdOf(k))) {
       if (after.answers[k]) delta.parents[k] = after.answers[k];
     } else if (JSON.stringify(answers[k]) !== JSON.stringify(after.answers[k])) delta.answers[k] = after.answers[k] ?? [];
   }

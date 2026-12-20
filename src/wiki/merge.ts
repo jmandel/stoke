@@ -227,6 +227,20 @@ export function mergeCopies(base: string, a: string, b: string): string {
   return out;
 }
 
+/** Which entries stay when one list becomes another: pairs of [index before, index after]. */
+export function keptEntries(was: string[], now: string[]): [number, number][] {
+  const { encode, full } = alphabet();
+  const x = encode(was), y = encode(now), kept: [number, number][] = [];
+  if (full()) return kept;
+  let i = 0, j = 0;
+  for (const [op, s] of textDiff(x, y)) {
+    if (op === diff.EQUAL) for (let k = 0; k < s.length; k++) kept.push([i + k, j + k]);
+    if (op !== diff.INSERT) i += s.length;
+    if (op !== diff.DELETE) j += s.length;
+  }
+  return kept;
+}
+
 /** How often each answer is in a list, by its key. */
 const tally = (keys: string[]) => {
   const out = new Map<string, number>();

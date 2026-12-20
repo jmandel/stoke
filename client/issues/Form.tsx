@@ -1,4 +1,3 @@
-import { reconcileCalculated, tryCalculation, removeAnswer, withoutOccurrence } from "./repeatedAnswers";
 import { prepareCompiler } from "#sdc-compiler";
 import {useFeedbackOptions} from "./feedback";
 import { MotionEvidence } from "./MotionEvidence";
@@ -8,6 +7,7 @@ import { EXT } from "../../src/model";
 import { targetOf } from "../../src/workflow/engine";
 import { Plus, X } from "lucide-react";
 import {
+  applyCalculated,
   answerText,
   answersByLinkId,
   questions,
@@ -27,11 +27,14 @@ import {
   populateState,
   prefillState,
   type PrefillValues,
+  removeAnswer,
   sameAnswer,
   stateFromResponse,
   toAnswer,
+  tryCalculation,
   validateState,
   valueOf,
+  withoutOccurrence,
   type Questionnaire,
   type QuestionnaireResponse,
   type Answer,
@@ -192,16 +195,16 @@ function LoadedForm({
   const [{ state, calculationError }, setCalculation] = useState(() => {
     const base = response ? stateFromResponse(q, response) : initialState(q);
     return tryCalculation(base, () => {
-      const initial = response ? base : reconcileCalculated(q, base, context, populateState(q, context, base));
+      const initial = response ? base : populateState(q, context, base);
       if (paired) {
         const answers = descriptions.map((i) => initial.answers[i.linkId]).find((a) => a?.length);
         if (answers) for (const i of descriptions) initial.answers[i.linkId] = answers;
       }
-      return reconcileCalculated(q, feedback ? prefillState(q, feedback, initial) : initial, context);
+      return applyCalculated(q, feedback ? prefillState(q, feedback, initial) : initial, context);
     });
   });
   function calculate(candidate: FillState, next: LaunchContext) {
-    setCalculation(tryCalculation(state, () => reconcileCalculated(q, candidate, next)));
+    setCalculation(tryCalculation(state, () => applyCalculated(q, candidate, next)));
   }
   // Triage edits the specification. Later forms can use it without asking again.
   const choices = tracker && questions(q).filter(({ item }) => item.type === "open-choice");

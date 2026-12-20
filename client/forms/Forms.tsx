@@ -1,4 +1,4 @@
-import { ballotLink } from "./ballotLink";
+import { ballotLink } from "../../src/ballot/model";
 import {publicFormSpace} from "../wiki/formChoices";
 import {supportsDocument} from "../../src/wiki/structured";
 import { sourcePage } from "./Documents";

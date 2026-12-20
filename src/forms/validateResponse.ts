@@ -1,5 +1,5 @@
 import {
-  VALUE_KEY, calculateFrom, buildItems, enabledPath, fillEnv, stateFromResponse,
+  VALUE_KEY, calculateFrom, buildItems, enabledPath, fillEnv, linkIdOf, stateFromResponse,
   optionAnswer, sameAnswer, validateState, valueKeyOf, walkItems, type Answer, type QItem, type QRItem, type Questionnaire, type QuestionnaireResponse,
 } from "./model";
 import { itemExpression, type LaunchContext } from "./sdc";
@@ -99,13 +99,13 @@ function check(q: Questionnaire, qr: QuestionnaireResponse, ctx: LaunchContext, 
   const calculated = new Set<string>();
   walkItems(q.item, d => { if (itemExpression(d, "calculatedExpression")) calculated.add(d.linkId); });
   // Caller-provided calculations must never seed a dependency or visibility check.
-  for (const key of Object.keys(submitted)) if (calculated.has(key.split("/").pop()!)) delete state.answers[key];
+  for (const key of Object.keys(submitted)) if (calculated.has(linkIdOf(key))) delete state.answers[key];
   // What was sent for a calculated question says only which of its answers each child belongs to.
   const { state: result, occurrences } = calculateFrom(q, state, ctx, submitted);
   const env = fillEnv(q, result, ctx);
   for (const key of Object.keys(occurrences)) {
     if (!enabledPath(q, key, result, new Set(), env)) {
-      throw new ResponseError("Unexpected answer for hidden question " + key, key.split("/").pop());
+      throw new ResponseError("Unexpected answer for hidden question " + key, linkIdOf(key));
     }
   }
   const problems = validateState(q, result, env, { partial });

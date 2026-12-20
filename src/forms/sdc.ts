@@ -54,9 +54,15 @@ const ESCAPES: Record<string, string> = { r: "\r", n: "\n", t: "\t", f: "\f" };
 /** The name a backtick-quoted identifier stands for, with escapes read as the evaluator reads them. */
 const unescapeIdentifier = (s: string) => s.replace(/\\(u[0-9a-fA-F]{4}|.)/g, (_, e: string) =>
   e.length > 1 ? String.fromCharCode(parseInt(e.slice(1), 16)) : ESCAPES[e] ?? e);
-/** An expression with its quoted identifiers spelled out, to look for the operations it uses. */
-const plainNames = (expression: string) => !expression.includes("`") ? expression :
-  expression.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\/|'(?:\\.|[^'\\])*'|`((?:\\.|[^`\\])*)`/g, (all, name?: string) => name === undefined ? all : ` ${unescapeIdentifier(name)} `);
+/** A comment, a 'string' or a `quoted identifier`. One that is never closed runs to the end. */
+const QUOTED = /\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|'(?:\\[\s\S]|[^'\\])*(?:'|$)|`((?:\\[\s\S]|[^`\\])*)(?:`|$)/g;
+/** An expression with its quoted identifiers spelled out, to look for the operations it uses, and `other` for its comments and strings. */
+const plainNames = (expression: string, other = (text: string) => text) =>
+  expression.replace(QUOTED, (text, quoted?: string) => {
+    if (quoted === undefined) return other(text);
+    const name = unescapeIdentifier(quoted);
+    return /^\w+$/.test(name) ? ` ${name} ` : " _ ";
+  });
 
 /**
  * Validate an untrusted SDC FHIRPath expression before compiling/evaluating it:
@@ -76,48 +82,16 @@ function checkSafeExpression(expression: string): void {
   if (expression.includes("\0")) {
     throw new ExprError("FHIRPath expression contains NUL byte", expression.slice(0, 120));
   }
-  // Scan outside single-quoted literals / backtick identifiers / comments to check nesting & blocked functions.
+  // Only code outside literals and comments nests or calls a function. A quoted identifier can name one too.
+  const code = plainNames(expression, (text) => (text[0] === "'" ? " " : ""));
   let depth = 0;
-  let stripped = "";
-  for (let i = 0; i < expression.length; i++) {
-    const ch = expression[i];
-    if (ch === "'") {
-      stripped += " ";
-      while (++i < expression.length && expression[i] !== "'") {
-        if (expression[i] === "\\") i++;
-      }
-      continue;
+  for (const [bracket] of code.matchAll(/[()[\]]/g)) {
+    if (bracket === ")" || bracket === "]") depth = Math.max(0, depth - 1);
+    else if (++depth > MAX_EXPRESSION_DEPTH) {
+      throw new ExprError(`FHIRPath expression exceeds nesting depth ${MAX_EXPRESSION_DEPTH}`, expression.slice(0, 120));
     }
-    if (ch === "`") {
-      // A quoted identifier can name a function too: compare the name the evaluator will see.
-      const start = i + 1;
-      while (++i < expression.length && expression[i] !== "`") {
-        if (expression[i] === "\\") i++;
-      }
-      const name = unescapeIdentifier(expression.slice(start, i));
-      stripped += /^\w+$/.test(name) ? ` ${name} ` : " _ ";
-      continue;
-    }
-    if (ch === "/" && expression[i + 1] === "/") {
-      while (i < expression.length && expression[i] !== "\n") i++;
-      continue;
-    }
-    if (ch === "/" && expression[i + 1] === "*") {
-      i += 2;
-      while (i < expression.length && !(expression[i] === "*" && expression[i + 1] === "/")) i++;
-      i++;
-      continue;
-    }
-    if (ch === "(" || ch === "[") {
-      if (++depth > MAX_EXPRESSION_DEPTH) {
-        throw new ExprError(`FHIRPath expression exceeds nesting depth ${MAX_EXPRESSION_DEPTH}`, expression.slice(0, 120));
-      }
-    } else if (ch === ")" || ch === "]") {
-      if (depth > 0) depth--;
-    }
-    stripped += ch;
   }
-  if (/\b(?:matches|matchesFull|replaceMatches)\s*\(/i.test(stripped)) {
+  if (/\b(?:matches|matchesFull|replaceMatches)\s*\(/i.test(code)) {
     throw new ExprError(
       "FHIRPath regex functions (matches, matchesFull, replaceMatches) are not permitted in SDC expressions",
       expression.slice(0, 120),
@@ -415,6 +389,7 @@ function parseBooleanValue(v: any): boolean | undefined {
   return undefined;
 }
 
+const codingOf = (v: any) => ({ ...(v.system ? { system: v.system } : {}), ...(v.code ? { code: v.code } : {}), ...(v.display ? { display: v.display } : {}) });
 /** Expression results as answer values for an item of this type. */
 export function toAnswerValues(type: string, values: any[]): Record<string, any>[] {
   const out: Record<string, any>[] = [];
@@ -435,7 +410,7 @@ export function toAnswerValues(type: string, values: any[]): Record<string, any>
       case "url": out.push({ valueUri: String(v) }); break;
       case "reference": out.push({ valueReference: typeof v === "object" ? { reference: v.reference, ...(v.display ? { display: v.display } : {}) } : { reference: String(v) } }); break;
       case "choice": case "open-choice":
-        if (typeof v === "object" && (v.code || v.display)) out.push({ valueCoding: { ...(v.system ? { system: v.system } : {}), ...(v.code ? { code: v.code } : {}), ...(v.display ? { display: v.display } : {}) } });
+        if (typeof v === "object" && (v.code || v.display)) out.push({ valueCoding: codingOf(v) });
         else out.push({ valueString: String(v) });
         break;
       default: out.push({ valueString: typeof v === "object" ? JSON.stringify(v) : String(v) });
@@ -446,7 +421,7 @@ export function toAnswerValues(type: string, values: any[]): Record<string, any>
 
 /** Choices from an answerExpression, as answerOptions (Codings stay Codings; anything else is a string). */
 export function optionsFrom(values: any[]): { valueCoding?: any; valueString?: string }[] {
-  return values.filter((v) => v != null && v !== "").map((v) => (typeof v === "object" && (v.code || v.display) ? { valueCoding: { ...(v.system ? { system: v.system } : {}), ...(v.code ? { code: v.code } : {}), ...(v.display ? { display: v.display } : {}) } } : { valueString: String(v) }));
+  return values.filter((v) => v != null && v !== "").map((v) => (typeof v === "object" && (v.code || v.display) ? { valueCoding: codingOf(v) } : { valueString: String(v) }));
 }
 
 /** FHIRPath for "this issue's value of custom field <key>": what a template's initialExpression uses to copy a field into the form. */

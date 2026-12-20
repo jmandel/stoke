@@ -1,7 +1,6 @@
-import { SDC, ExprError } from "../../src/forms/sdc";
+import { SDC, ExprError } from "./sdc";
 import { expect, test } from "bun:test";
-import { emptyState, populateState, buildItems, stateFromResponse, type Questionnaire } from "../../src/forms/model";
-import { reconcileCalculated, tryCalculation, removeAnswer } from "./repeatedAnswers";
+import { applyCalculated as reconcileCalculated, emptyState, populateState, removeAnswer, tryCalculation, buildItems, stateFromResponse, type Questionnaire } from "./model";
 
 test("removing a parent moves all surviving nested answers and group counts together", () => {
   const q: Questionnaire = { resourceType: "Questionnaire", status: "active", item: [{

@@ -23,6 +23,9 @@ export const protectedBallot = (r: any) =>
   (r.url?.startsWith(ballotBase + "ballot-") ||
     r.questionnaire?.startsWith(ballotBase + "ballot-") ||
     r.meta?.tag?.some((t: any) => t.system === tag.system && t.code === tag.code));
+/** Where a ballot's own form is filled in: its round. Undefined for other forms. */
+export const ballotLink = (q: any) =>
+  protectedBallot(q) ? "/ballots" + (q.id ? "?round=" + encodeURIComponent(q.id) : "") : undefined;
 export interface Definition extends Round {
   title: string;
   owner: string;

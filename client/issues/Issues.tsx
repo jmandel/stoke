@@ -1,4 +1,3 @@
-import { issueRoute } from "./issueRoute";
 import { activeFilterCount, initialQuery, keepsSelection, navigatorLayout, trackerColumns } from "./trackerColumns";
 import { filingLink } from "./filing";
 import { isSearchMatch } from "../../src/scan";
@@ -50,7 +49,7 @@ import { AgentButton } from "../Agent";
 import { go, Link, useWorkspace, notify, identify, pin } from "../workspace";
 import { ApiError, all, read, write, trackerCreateEnabled, taskFacets, boundedSearch, windowedSearch, nativeIssueFilter, scopedWorkspace } from "../api";
 import { statusCounts, statusOptions, type StatusRow } from "./statusCounts";
-import { inSpace, spaceFilter, compile, csv, revisionTable, field, join, names, noResponsibleGroup, openQuery, parts, requestPath, scoped, triagePath, triageQuery, viewPath } from "./query";
+import { inSpace, spaceFilter, compile, csv, revisionTable, field, issueRoute, join, names, noResponsibleGroup, openQuery, parts, requestPath, scoped, triagePath, triageQuery, viewPath } from "./query";
 import { listingPath } from "./listing";
 import { Columns, Filters, Sheet } from "./tools";
 import { WorkflowMap, Detail, CreateIssue, Bulk } from "./work";

@@ -13,13 +13,13 @@ export type Backup = {
 };
 export type SavedCopy = Backup & { key: string };
 
-const sameFields = (a?: SerializedFields, b?: SerializedFields) =>
+export const sameFields = (a?: SerializedFields, b?: SerializedFields) =>
   JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
-/** One field as fieldsToRecord writes it: prose text, or a typed field's answer objects. */
-export const validField = (v: unknown): v is SerializedFields[string] =>
+/** One field as a copy stores it: prose text, or a typed field's answer objects. */
+const validField = (v: unknown): v is SerializedFields[string] =>
   isRecord(v) &&
   (v.prose === true ? typeof v.value === "string" : v.prose === false && Array.isArray(v.value) && v.value.every(isRecord));
 

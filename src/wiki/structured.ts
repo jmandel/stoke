@@ -33,6 +33,8 @@ const start = "<!-- stoke-document -->",
 const fieldLine = /^<!-- stoke-field (.+) -->\n/gm;
 const intro = /^<!-- stoke-document (.+) -->\n/m;
 type Field = { linkId: string; text: string; prose: boolean };
+/** Whether an answer item is a prose field (Markdown), rather than typed answers. */
+export const isProse = (item: any): boolean => Boolean(item?.extension?.some((e: any) => e.url === richUrl));
 type Head = { form: string; canonical: string; schema?: any };
 export type StructuredData = { form: string; qr: any; schema?: any };
 export function dataOn(c: any): StructuredData | undefined {
@@ -127,7 +129,7 @@ const meta = (x: any) => JSON.stringify(x).replace(/-->/g, "--\\u003e");
 function markerText(d: StructuredData) {
   const head: Head = { form: d.form, canonical: d.qr.questionnaire, ...(d.schema ? { schema: d.schema } : {}) };
   const rows = d.qr.item.map((i: any) => {
-    const f: Field = { linkId: i.linkId, text: i.text, prose: !!i.extension?.some((e: any) => e.url === richUrl) };
+    const f: Field = { linkId: i.linkId, text: i.text, prose: isProse(i) };
     const value = f.prose ? (i.answer?.[0]?.valueString ?? "") : JSON.stringify(i.answer ?? []);
     if (/^<!-- (?:stoke-field |stoke-document |\/stoke-document -->)/m.test(value))
       throw Error("Reserved field marker inside answer");
@@ -323,6 +325,16 @@ export function structuredSurrounding(p: Pick<Page, "sections"> & { raw?: any })
   return boundaries(text);
 }
 
+/** A structured page's content at one version: its answers and the Markdown around the form. */
+export interface StructuredSnapshot { data: StructuredData; before: string; after: string }
+export function snapshotOf(p: Pick<Page, "sections"> & { raw?: any }): StructuredSnapshot | undefined {
+  const data = dataOn(p.raw);
+  return data && { data, ...structuredSurrounding(p) };
+}
+/** A page's answers, by linkId. */
+export const answersById = (data?: StructuredData) =>
+  new Map<string, any[]>((data?.qr.item ?? []).map((i: any) => [i.linkId, i.answer ?? []]));
+
 export const makeStructuredItem = makeItem;
 export const readingMarkdown = reading;
 export const showStructured = show;
@@ -336,7 +348,7 @@ export function structuredToSections(data: StructuredData, before = "", after = 
 export function docHash(
   title: string,
   text: string,
-  structured?: { data: StructuredData; before: string; after: string } | null,
+  structured?: StructuredSnapshot | null,
 ): string {
   if (structured) {
     return hashText(title, JSON.stringify([structured.before, structured.data.qr.item, structured.after]));

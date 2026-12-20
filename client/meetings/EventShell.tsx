@@ -11,7 +11,7 @@ import { Link } from "../workspace";
 import { peekDataCache, useStaticData } from "../useData";
 import { PageLoading } from "../PageLoading";
 import { ReadFailure } from "../ReadFailure";
-import { LazyMarkdown } from "./LazyMarkdown";
+import { Markdown } from "../Markdown";
 import {
   fetchAnnouncements,
   fetchMeetingAgenda,
@@ -211,7 +211,7 @@ export function EventShell({
         <details className="mtg-about">
           <summary>About this meeting</summary>
           <div className="mtg-about-body">
-            {meeting.aboutMarkdown && <LazyMarkdown text={normalizeProse(meeting.aboutMarkdown)} className="mtg-prose" />}
+            {meeting.aboutMarkdown && <Markdown text={normalizeProse(meeting.aboutMarkdown)} className="mtg-prose" />}
             <p className="mtg-about-links">
               <Link to={meetingUrl(meeting.eventId, "exhibitors")}>Exhibitors &amp; sponsors</Link>
               {(meeting.relatedPageIds ?? []).map((pid) => (

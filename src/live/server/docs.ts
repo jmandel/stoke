@@ -188,6 +188,30 @@ function captureUpdate(ydoc: Y.Doc, change: () => void, origin: string): Uint8Ar
 const USER_BUDGET = "Your account has too much open for editing; close a draft and try again";
 const stateSize = (ydoc: Y.Doc) => Y.encodeStateAsUpdate(ydoc).length;
 
+const principalKey = (p: DocPrincipal) => `${p.practitioner}|${p.tokenId ?? ""}`;
+/** The name shown beside someone's cursor. */
+const cursorName = (p: DocPrincipal, name: string) => (p.method === "token" && p.agent ? `${name} via agent (${p.agent.label})` : name);
+const sendError = (ws: ServerWebSocket<DocWsData>, status: number, message: string) => ws.send(encodeWsMeta({ type: "error", status, message }));
+
+function newSession(doc: string, lineage: string, ydoc: Y.Doc, t: number, start: Partial<Session> = {}): Session {
+  return {
+    doc, lineage, ydoc, approx: 0, editors: new Map(), sockets: new Set(), held: [], active: t, lastAuthCheck: t,
+    dirty: false, dirtySince: 0, dirtySeq: 0, retryAttempts: 0, persistExhausted: false, ...start,
+  };
+}
+/** Nobody is in the room and everything in it is saved. */
+const isIdle = (s: Session) => !s.sockets.size && !s.editors.size && !s.dirty && !s.saving;
+
+/** A y-protocols awareness update for one client. A null state: it left. */
+function awarenessUpdate(client: number, clock: number, state: unknown): Uint8Array {
+  const enc = encoding.createEncoder();
+  encoding.writeVarUint(enc, 1);
+  encoding.writeVarUint(enc, client);
+  encoding.writeVarUint(enc, clock);
+  encoding.writeVarString(enc, JSON.stringify(state));
+  return encoding.toUint8Array(enc);
+}
+
 const randomLineage = () => `l${randomUUID().replace(/-/g, "").slice(0, 24)}`;
 
 export function docService(d: Deps) {
@@ -232,8 +256,34 @@ export function docService(d: Deps) {
     return true;
   }
 
+  function cancelSave(s: Session) {
+    clearTimeout(s.saveTimer);
+    s.saveTimer = undefined;
+  }
+
+  function saveIn(s: Session, delay: number) {
+    cancelSave(s);
+    s.saveTimer = setTimeout(() => {
+      s.saveTimer = undefined;
+      if (sessions.get(s.doc) === s) void flushPersist(s).catch(() => {});
+    }, delay);
+    (s.saveTimer as any).unref?.();
+  }
+
+  /** Save after a pause in the typing, but soon enough while it goes on. */
+  const debounce = (s: Session) => saveIn(s, Math.max(0, Math.min(saveIdleMs, saveMaxMs - (now() - s.dirtySince))));
+
+  /** Why someone may not write this doc (remembered for a moment when they may). */
+  async function refusal(p: DocPrincipal, doc: string, structuredPages: boolean): Promise<string | undefined> {
+    const key = `${principalKey(p)}|${doc}|${structuredPages}`;
+    if ((allowed.get(key) ?? 0) > now()) return;
+    const why = await d.mayWrite(p, doc, structuredPages);
+    if (!why) allowed.set(key, now() + ALLOW_MS);
+    return why;
+  }
+
   function destroySession(doc: string, s: Session) {
-    if (s.saveTimer) { clearTimeout(s.saveTimer); s.saveTimer = undefined; }
+    cancelSave(s);
     s.ydoc.destroy();
     sessions.delete(doc);
   }
@@ -254,14 +304,10 @@ export function docService(d: Deps) {
         if (e.expires <= t) {
           s.editors.delete(k);
           evicted = true;
-          if (e.clientId !== undefined && s.sockets.size > 0) {
-            broadcastWs(s, encodeWsAwareness(removeAwarenessBytes(e.clientId, e.clock ?? 0)));
-          }
+          dropCursor(s, e);
         }
       }
-      if (evicted && s.sockets.size > 0) {
-        broadcastWs(s, encodeWsMeta({ type: "editors", editors: uniqueEditors(s, t) }));
-      }
+      if (evicted) broadcastWs(s, encodeWsMeta({ type: "editors", editors: uniqueEditors(s, t) }));
       if (s.sockets.size > 0 && t - s.lastAuthCheck >= AUTH_REVERIFY_MS) {
         s.lastAuthCheck = t;
         void revalidateAuth(doc);
@@ -279,32 +325,13 @@ export function docService(d: Deps) {
 
   function userRooms(practitioner: string, excludeDoc: string): Set<string> {
     const t = now();
-    const docsSet = new Set<string>();
+    const docsSet = new Set(pendingUpgrades.get(practitioner));
     for (const [roomDoc, room] of sessions) {
-      if (roomDoc === excludeDoc) continue;
-      let present = false;
-      for (const ws of room.sockets) {
-        if (ws.data.principal.practitioner === practitioner) {
-          present = true;
-          break;
-        }
-      }
-      if (!present) {
-        for (const ed of room.editors.values()) {
-          if (ed.who === practitioner && ed.expires > t) {
-            present = true;
-            break;
-          }
-        }
-      }
+      const present = [...room.sockets].some((ws) => ws.data.principal.practitioner === practitioner) ||
+        [...room.editors.values()].some((ed) => ed.who === practitioner && ed.expires > t);
       if (present) docsSet.add(roomDoc);
     }
-    const inflight = pendingUpgrades.get(practitioner);
-    if (inflight) {
-      for (const roomDoc of inflight) {
-        if (roomDoc !== excludeDoc) docsSet.add(roomDoc);
-      }
-    }
+    docsSet.delete(excludeDoc);
     return docsSet;
   }
 
@@ -318,30 +345,18 @@ export function docService(d: Deps) {
         if (k.includes(needle)) allowed.delete(k);
       }
     }
-    const entries: [string, Session][] = targetDoc
-      ? (sessions.has(targetDoc) ? [[targetDoc, sessions.get(targetDoc)!]] : [])
-      : [...sessions.entries()];
     const t = now();
-    for (const [doc, s] of entries) {
+    for (const [doc, s] of targetDoc ? [...sessions].filter(([doc]) => doc === targetDoc) : [...sessions]) {
       s.lastAuthCheck = t;
       for (const ws of [...s.sockets]) {
         const p = ws.data.principal;
-        let revoked = false;
-        if (p.practitioner && d.practitionerActive) {
-          const active = await d.practitionerActive(p.practitioner).catch(() => false);
-          if (!active) revoked = true;
-        }
-        if (!revoked && p.tokenId && d.tokenActive) {
-          const active = await d.tokenActive(p.tokenId).catch(() => false);
-          if (!active) revoked = true;
-        }
-        if (!revoked) {
-          const why = await d.mayWrite(p, doc, true).catch(() => "Authorization check failed");
-          if (why) revoked = true;
-        }
-        if (revoked) {
-          try { ws.close(1008, "Authorization revoked"); } catch {}
-        }
+        const permitted = async () =>
+          !(p.practitioner && d.practitionerActive && !(await d.practitionerActive(p.practitioner))) &&
+          !(p.tokenId && d.tokenActive && !(await d.tokenActive(p.tokenId))) &&
+          !(await d.mayWrite(p, doc, true));
+        // A check that fails counts as a refusal.
+        if (await permitted().catch(() => false)) continue;
+        try { ws.close(1008, "Authorization revoked"); } catch {}
       }
     }
   }
@@ -363,19 +378,13 @@ export function docService(d: Deps) {
     if (growing) growing.approx = stateSize(growing.ydoc);
     else sweep();
     while (full()) {
-      let victimDoc: string | undefined;
       let victim: Session | undefined;
-      for (const [doc, s] of sessions) {
+      for (const s of sessions.values()) {
         if (s === growing || s.sockets.size > 0 || s.editors.size > 0 || (s.dirty && !s.persistExhausted) || s.saving) continue;
-        if (!victim || s.active < victim.active) {
-          victimDoc = doc;
-          victim = s;
-        }
+        if (!victim || s.active < victim.active) victim = s;
       }
-      if (!victimDoc || !victim) {
-        throw new DocError(503, "Too much is being edited on this server right now; try again shortly", "transient");
-      }
-      destroySession(victimDoc, victim);
+      if (!victim) throw new DocError(503, "Too much is being edited on this server right now; try again shortly", "transient");
+      destroySession(victim.doc, victim);
     }
   }
 
@@ -462,19 +471,12 @@ export function docService(d: Deps) {
     }
     if (state !== null && (typeof state !== "object" || Array.isArray(state))) throw new DocError(422, "An awareness state is an object (or null when leaving)");
     if (state) state.user = { ...(typeof state.user === "object" && state.user ? state.user : {}), name, who };
-    const enc = encoding.createEncoder();
-    encoding.writeVarUint(enc, 1); encoding.writeVarUint(enc, client); encoding.writeVarUint(enc, clock);
-    encoding.writeVarString(enc, JSON.stringify(state));
-    return { bytes: encoding.toUint8Array(enc), left: state === null, client, clock };
+    return { bytes: awarenessUpdate(client, clock, state), left: state === null, client, clock };
   }
 
-  function removeAwarenessBytes(client: number, clock: number): Uint8Array {
-    const enc = encoding.createEncoder();
-    encoding.writeVarUint(enc, 1);
-    encoding.writeVarUint(enc, client);
-    encoding.writeVarUint(enc, clock + 1);
-    encoding.writeVarString(enc, "null");
-    return encoding.toUint8Array(enc);
+  /** Remove an editor's cursor from everyone else's screen. */
+  function dropCursor(s: Session, e?: Editor, except?: ServerWebSocket<DocWsData>) {
+    if (e?.clientId !== undefined) broadcastWs(s, encodeWsAwareness(awarenessUpdate(e.clientId, (e.clock ?? 0) + 1, null)), except);
   }
 
   /** Apply a Yjs update to a session (refused if malformed or the doc would grow too large). */
@@ -541,7 +543,7 @@ export function docService(d: Deps) {
       if (s.dirty && !s.discarded && sessions.get(s.doc) === s && s.dirtySeq !== prevSeq) return flushPersist(s);
       return;
     }
-    if (s.saveTimer) { clearTimeout(s.saveTimer); s.saveTimer = undefined; }
+    cancelSave(s);
     const actor = s.lastActor;
     s.savingSeq = s.dirtySeq;
     s.dirty = false;
@@ -554,13 +556,8 @@ export function docService(d: Deps) {
           const title = typeof rawTitle === "string" ? rawTitle : "";
           const markdown = s.ydoc.getText("markdown").toString();
           const structuredRead = readStructuredDoc(s.ydoc);
-          const content: RoomContent = {
-            title,
-            markdown,
-            structured: structuredRead?.data ?? null,
-            before: structuredRead?.before,
-            after: structuredRead?.after,
-          };
+          const { data: structured = null, before, after } = structuredRead ?? {};
+          const content: RoomContent = { title, markdown, structured, before, after };
           const held = [...s.held];
           // If this attempt is stored but its answer is lost, or it must wait, it shows later on
           // that text missing from the document was removed, not still on its way.
@@ -649,60 +646,26 @@ export function docService(d: Deps) {
         const nonRetryable = status !== undefined && NON_RETRYABLE_STATUSES.has(status);
         if (nonRetryable) {
           // If another connected socket has a different principal, fall back once before giving up.
-          let fallbackActor: DocPrincipal | undefined;
-          if (s.retryAttempts === 0) {
-            for (const ws of s.sockets) {
-              const p = ws.data.principal;
-              if (p.practitioner !== actor?.practitioner || p.tokenId !== actor?.tokenId) {
-                fallbackActor = p;
-                break;
-              }
-            }
-          }
-          if (fallbackActor) {
-            s.lastActor = fallbackActor;
-            s.retryAttempts += 1;
-          } else {
-            s.retryAttempts += 1;
-            s.persistExhausted = true;
-          }
-        } else {
-          // Transient errors (5xx, DB blip, network) keep retrying at the capped backoff
-          // instead of giving up after ~3s and letting sweep() drop dirty edits.
-          s.retryAttempts += 1;
+          const other = s.retryAttempts > 0 ? undefined : [...s.sockets].map((ws) => ws.data.principal)
+            .find((p) => p.practitioner !== actor?.practitioner || p.tokenId !== actor?.tokenId);
+          if (other) s.lastActor = other;
+          else s.persistExhausted = true;
         }
+        // Transient errors (5xx, DB blip, network) keep retrying at the capped backoff
+        // instead of giving up after ~3s and letting sweep() drop dirty edits.
+        s.retryAttempts += 1;
         broadcastWs(s, encodeWsMeta({ type: "error", message: String(e?.message ?? "Save failed") }));
       } finally {
         s.saving = undefined;
         s.savingSeq = undefined;
         if (!stopping && !s.discarded && sessions.get(s.doc) === s) {
           if (failed && !s.persistExhausted) {
-            const backoff = Math.min(retryMaxMs, retryBaseMs * 2 ** Math.min(10, s.retryAttempts - 1));
-            if (s.saveTimer) clearTimeout(s.saveTimer);
-            s.saveTimer = setTimeout(() => {
-              s.saveTimer = undefined;
-              if (sessions.get(s.doc) === s) void flushPersist(s).catch(() => {});
-            }, backoff);
-            (s.saveTimer as any).unref?.();
+            saveIn(s, Math.min(retryMaxMs, retryBaseMs * 2 ** Math.min(10, s.retryAttempts - 1)));
           } else if (waiting && s.sockets.size) {
-            if (s.saveTimer) clearTimeout(s.saveTimer);
-            s.saveTimer = setTimeout(() => {
-              s.saveTimer = undefined;
-              if (sessions.get(s.doc) === s) void flushPersist(s).catch(() => {});
-            }, Math.min(saveIdleMs, STALE_RETRY_MS));
-            (s.saveTimer as any).unref?.();
+            saveIn(s, Math.min(saveIdleMs, STALE_RETRY_MS));
           } else if (!failed && s.dirty && !s.saveTimer) {
-            if (s.sockets.size === 0 || s.outdated) {
-              void flushPersist(s).catch(() => {});
-            } else {
-              const elapsed = now() - (s.dirtySince || now());
-              const delay = elapsed >= saveMaxMs ? 0 : Math.min(saveIdleMs, saveMaxMs - elapsed);
-              s.saveTimer = setTimeout(() => {
-                s.saveTimer = undefined;
-                if (sessions.get(s.doc) === s) void flushPersist(s).catch(() => {});
-              }, delay);
-              (s.saveTimer as any).unref?.();
-            }
+            if (s.sockets.size === 0 || s.outdated) void flushPersist(s).catch(() => {});
+            else debounce(s);
           }
         }
       }
@@ -711,47 +674,44 @@ export function docService(d: Deps) {
     await run;
   }
 
-  /** Close a room whose saved draft it can no longer write. Its editors reconnect to the saved draft. */
-  function reopen(s: Session, why: string) {
+  /** Close a room without saving it, and disconnect its editors. */
+  function closeRoom(s: Session, code: number, reason: string) {
     s.discarded = true;
     s.dirty = false;
     s.dirtySince = 0;
-    if (s.saveTimer) { clearTimeout(s.saveTimer); s.saveTimer = undefined; }
+    cancelSave(s);
     sessions.delete(s.doc);
-    broadcastWs(s, encodeWsMeta({ type: "error", status: 409, message: why }));
     const sockets = [...s.sockets];
     s.sockets.clear();
     s.editors.clear();
     for (const ws of sockets) {
-      try { ws.close(1012, "Draft changed"); } catch {}
+      try { ws.close(code, reason); } catch {}
     }
-    s.ydoc.destroy();
+    // A save that is still running reads the document.
+    void Promise.resolve(s.saving).finally(() => s.ydoc.destroy());
+  }
+
+  /** Close a room whose saved draft it can no longer write. Its editors reconnect to the saved draft. */
+  function reopen(s: Session, why: string) {
+    broadcastWs(s, encodeWsMeta({ type: "error", status: 409, message: why }));
+    closeRoom(s, 1012, "Draft changed");
   }
 
   function schedulePersist(s: Session, actor: DocPrincipal) {
     if (!d.persist) return;
-    const t = now();
     s.dirty = true;
     s.persistExhausted = false;
     s.retryAttempts = 0;
     s.dirtySeq += 1;
     s.lastActor = actor;
-    if (!s.dirtySince) s.dirtySince = t;
-    if (s.saveTimer) clearTimeout(s.saveTimer);
-    const elapsed = t - s.dirtySince;
-    const delay = elapsed >= saveMaxMs ? 0 : Math.min(saveIdleMs, saveMaxMs - elapsed);
-    s.saveTimer = setTimeout(() => {
-      s.saveTimer = undefined;
-      if (sessions.get(s.doc) === s) void flushPersist(s).catch(() => {});
-    }, delay);
-    (s.saveTimer as any).unref?.();
+    s.dirtySince ||= now();
+    debounce(s);
   }
 
   // ---------- Native Bun WebSocket endpoint (/ws/doc/<docId>) ----------
   async function getOrSeedSession(doc: string): Promise<Session> {
     const existing = sessions.get(doc);
-    const existingIdle = existing && existing.sockets.size === 0 && existing.editors.size === 0 && !existing.dirty && !existing.saving;
-    if (existing && (!existingIdle || !d.seed)) return existing;
+    if (existing && (!isIdle(existing) || !d.seed)) return existing;
     const inflight = seeding.get(doc);
     if (inflight) return inflight.task;
     if (!existing) ensureCapacity();
@@ -768,11 +728,9 @@ export function docService(d: Deps) {
       }
       const current = sessions.get(doc);
       if (current) {
-        const stillIdle = current.sockets.size === 0 && current.editors.size === 0 && !current.dirty && !current.saving;
-        if (!stillIdle || !seeded || seeded.base === current.base) return current;
+        if (!isIdle(current) || !seeded || seeded.base === current.base) return current;
         destroySession(doc, current);
       }
-      const t = now();
       const ydoc = new Y.Doc();
       let base: string | undefined;
       let hash: string | undefined;
@@ -789,24 +747,7 @@ export function docService(d: Deps) {
       }
       const approx = stateSize(ydoc);
       try { ensureCapacity(approx); } catch (e) { ydoc.destroy(); throw e; }
-      const s: Session = {
-        doc,
-        lineage: randomLineage(),
-        ydoc,
-        approx,
-        base,
-        hash,
-        editors: new Map(),
-        sockets: new Set(),
-        held: [],
-        active: t,
-        lastAuthCheck: t,
-        dirty: false,
-        dirtySince: 0,
-        dirtySeq: 0,
-        retryAttempts: 0,
-        persistExhausted: false,
-      };
+      const s = newSession(doc, randomLineage(), ydoc, now(), { approx, base, hash });
       sessions.set(doc, s);
       return s;
     })();
@@ -833,8 +774,7 @@ export function docService(d: Deps) {
     if (!DOC_RE.test(doc)) {
       return Response.json({ error: "doc must name a wiki page draft: Composition/<page id>-draft" }, { status: 400 });
     }
-    const key = `${p.practitioner}|${p.tokenId ?? ""}`;
-    if (!take(key)) {
+    if (!take(principalKey(p))) {
       return Response.json({ error: "Rate limit exceeded" }, { status: 429 });
     }
     // Enforce per-account room cap BEFORE any await (counting sockets, editors, and in-flight upgrades).
@@ -849,12 +789,8 @@ export function docService(d: Deps) {
     const reserved = !inflight.has(doc);
     if (reserved) inflight.add(doc);
     try {
-      const ak = `${key}|${doc}|true`;
-      if (!((allowed.get(ak) ?? 0) > now())) {
-        const why = await d.mayWrite(p, doc, true);
-        if (why) return Response.json({ error: why }, { status: 403 });
-        allowed.set(ak, now() + ALLOW_MS);
-      }
+      const why = await refusal(p, doc, true);
+      if (why) return Response.json({ error: why }, { status: 403 });
       const whoName = await nameOf(p.practitioner);
       try {
         const s = await getOrSeedSession(doc);
@@ -891,7 +827,7 @@ export function docService(d: Deps) {
   function recordViolation(ws: ServerWebSocket<DocWsData>, status: number, message: string, closeCode: 1008 | 1009) {
     const count = (wsViolations.get(ws) ?? 0) + 1;
     wsViolations.set(ws, count);
-    try { ws.send(encodeWsMeta({ type: "error", status, message })); } catch {}
+    try { sendError(ws, status, message); } catch {}
     if (count >= maxWsViolations) {
       ws.close(closeCode, closeCode === 1009 ? "Message too big" : "Policy violation");
     }
@@ -908,10 +844,8 @@ export function docService(d: Deps) {
       if (!s) { ws.close(1011, "Session unavailable"); return; }
       const t = now();
       const prev = s.editors.get(session);
-      if (prev?.clientId !== undefined) {
-        // Evict stale awareness cursor from an earlier socket sharing the same session id.
-        broadcastWs(s, encodeWsAwareness(removeAwarenessBytes(prev.clientId, prev.clock ?? 0)), ws);
-      }
+      // Evict stale awareness cursor from an earlier socket sharing the same session id.
+      dropCursor(s, prev, ws);
       s.sockets.add(ws);
       s.editors.set(session, { who: principal.practitioner!, expires: t + EDITOR_TTL_MS, seen: t, ws });
       s.active = t;
@@ -950,11 +884,11 @@ export function docService(d: Deps) {
         : raw instanceof Uint8Array
           ? raw
           : new Uint8Array(raw);
-      const key = `${principal.practitioner}|${principal.tokenId ?? ""}`;
+      const key = principalKey(principal);
       if (!take(key)) {
         // The first two bytes of a frame say whether it held typing, which is now lost until a full sync.
         if (bytes[0] === WS_MSG_SYNC && bytes[1] !== WS_SYNC_STEP1) lostTyping.add(ws);
-        ws.send(encodeWsMeta({ type: "error", status: 429, message: "Rate limit exceeded" }));
+        sendError(ws, 429, "Rate limit exceeded");
         return;
       }
       const frame = decodeWsFrame(bytes);
@@ -980,7 +914,7 @@ export function docService(d: Deps) {
             const diff = Y.encodeStateAsUpdate(s.ydoc, frame.payload);
             // A few bytes can ask for the whole document, so the reply counts by its size.
             if (!take(key, Math.min(DOC_BURST / 2, diff.length / SYNC_COST_BYTES))) {
-              ws.send(encodeWsMeta({ type: "error", status: 429, message: "Rate limit exceeded" }));
+              sendError(ws, 429, "Rate limit exceeded");
               return;
             }
             ws.send(encodeWsSync(WS_SYNC_STEP2, diff));
@@ -997,7 +931,7 @@ export function docService(d: Deps) {
             lostTyping.add(ws);
             const status = e?.status ?? 422;
             const message = e?.message ?? "Invalid Yjs update";
-            if (status === 503 || status === 429) ws.send(encodeWsMeta({ type: "error", status, message }));
+            if (status === 503 || status === 429) sendError(ws, status, message);
             else recordViolation(ws, status, message, status === 413 ? 1009 : 1008);
             return;
           }
@@ -1021,17 +955,14 @@ export function docService(d: Deps) {
 
       if (frame.kind === "awareness") {
         try {
-          const stampedName = principal.method === "token" && principal.agent ? `${whoName} via agent (${principal.agent.label})` : whoName;
-          const a = stampAwareness(frame.payload, stampedName, principal.practitioner!);
+          const a = stampAwareness(frame.payload, cursorName(principal, whoName), principal.practitioner!);
           if (!ownsSession) return;
           if (a.left) {
             s.editors.delete(session);
             broadcastWs(s, encodeWsAwareness(a.bytes), ws);
             broadcastWs(s, encodeWsMeta({ type: "editors", editors: uniqueEditors(s, t) }), ws);
           } else {
-            if (ed.clientId !== undefined && ed.clientId !== a.client) {
-              broadcastWs(s, encodeWsAwareness(removeAwarenessBytes(ed.clientId, ed.clock ?? 0)), ws);
-            }
+            if (ed.clientId !== a.client) dropCursor(s, ed, ws);
             ed.awareness = a.bytes;
             ed.clientId = a.client;
             ed.clock = a.clock;
@@ -1055,13 +986,10 @@ export function docService(d: Deps) {
       const ownsSession = !prev?.ws || prev.ws === ws;
       if (ownsSession) s.editors.delete(session);
       s.active = now();
-      const uniquePeople = uniqueEditors(s);
       if (s.sockets.size > 0) {
         if (ownsSession) {
-          if (prev?.clientId !== undefined) {
-            broadcastWs(s, encodeWsAwareness(removeAwarenessBytes(prev.clientId, prev.clock ?? 0)));
-          }
-          broadcastWs(s, encodeWsMeta({ type: "editors", editors: uniquePeople }));
+          dropCursor(s, prev);
+          broadcastWs(s, encodeWsMeta({ type: "editors", editors: uniqueEditors(s) }));
         }
       } else if (s.dirty && d.persist) {
         // Last editor closed: flush debounced changes immediately on the server (no browser keepalive PUT!).
@@ -1095,25 +1023,18 @@ export function docService(d: Deps) {
         try {
           Y.applyUpdate(copy, Y.encodeStateAsUpdate(s.ydoc));
           const body = copy.getText("markdown");
-          let update!: Uint8Array;
-          copy.once("update", (u) => { update = u; });
-          copy.transact(() => {
+          const update = captureUpdate(copy, () => {
             if (length) body.delete(from, length);
             if (insert) body.insert(from, insert);
-          });
+          }, "agent")!;
           if (update.length > DOC_MAX_BYTES) throw new DocError(413, "Edit a shorter passage");
           const pos = (offset: number) => Y.createRelativePositionFromTypeIndex(body, offset);
           const state = {
             cursor: { anchor: pos(from), head: pos(from + insert.length) },
             user: { name: name + " via agent", who: p.practitioner, color: "#8151bd", colorLight: "#8151bd33" },
           };
-          const enc = encoding.createEncoder();
-          encoding.writeVarUint(enc, 1);
           const id = createHash("sha256").update(p.agent.device).digest().readUInt32BE();
-          encoding.writeVarUint(enc, id);
-          encoding.writeVarUint(enc, ++cursorClock);
-          encoding.writeVarString(enc, JSON.stringify(state));
-          const awarenessBytes = encoding.toUint8Array(enc);
+          const awarenessBytes = awarenessUpdate(id, ++cursorClock, state);
           const send = broadcast(p, { doc, session: "agent-" + id, lineage: s.lineage, source: "Stoke agent" }, name, now());
           apply(s, update, p.practitioner);
           contribute(doc, p.practitioner);
@@ -1134,14 +1055,9 @@ export function docService(d: Deps) {
     let body: any;
     try { body = JSON.parse(raw); } catch { throw new DocError(400, "The request body is not valid JSON", "structure"); }
     const m = parse(body);
-    const key = `${p.practitioner}|${p.tokenId ?? ""}`;
-    if (!take(key)) throw new DocError(429, `Too many doc messages: at most ${DOC_BURST} at once, then ${Math.round(1000 / DOC_REFILL_MS)} a second per account or token (send typing in batches of about 50 ms)`, "throttled");
-    const ak = `${key}|${m.doc}|${m.structuredPages}`;
-    if (!((allowed.get(ak) ?? 0) > now())) {
-      const why = await d.mayWrite(p, m.doc, m.structuredPages);
-      if (why) throw new DocError(403, `Only someone who may write ${m.doc} may edit it: ${why}`, "forbidden");
-      allowed.set(ak, now() + ALLOW_MS);
-    }
+    if (!take(principalKey(p))) throw new DocError(429, `Too many doc messages: at most ${DOC_BURST} at once, then ${Math.round(1000 / DOC_REFILL_MS)} a second per account or token (send typing in batches of about 50 ms)`, "throttled");
+    const why = await refusal(p, m.doc, m.structuredPages);
+    if (why) throw new DocError(403, `Only someone who may write ${m.doc} may edit it: ${why}`, "forbidden");
     sweep();
     const t = now();
     const who = p.practitioner;
@@ -1169,7 +1085,7 @@ export function docService(d: Deps) {
       }
       if (!s) {
         ensureCapacity();
-        s = { doc: m.doc, lineage: m.lineage, ydoc: new Y.Doc(), approx: 0, base: m.base, editors: new Map(), sockets: new Set(), held: [], active: t, lastAuthCheck: t, dirty: false, dirtySince: 0, dirtySeq: 0, retryAttempts: 0, persistExhausted: false };
+        s = newSession(m.doc, m.lineage, new Y.Doc(), t, { base: m.base });
         apply(s, m.update!, who);
         sessions.set(m.doc, s);
         editor();
@@ -1206,7 +1122,7 @@ export function docService(d: Deps) {
       if (!s) throw new DocError(409, `No one is editing ${m.doc} on this server now (it may have restarted): join first`, "conflict");
       if (s.lineage !== m.lineage) throw new DocError(409, `${m.doc} is being edited from another copy (lineage ${s.lineage}): join again`, "conflict");
       if (m.code === "awareness") {
-        const a = stampAwareness(m.update!, p.method === "token" && p.agent ? `${whoName} via agent (${p.agent.label})` : whoName, who);
+        const a = stampAwareness(m.update!, cursorName(p, whoName), who);
         if (a.left) {
           s.editors.delete(m.session);
         } else {
@@ -1252,23 +1168,7 @@ export function docService(d: Deps) {
     const pendingSeed = seeding.get(doc);
     if (pendingSeed) pendingSeed.stale = true;
     const s = sessions.get(doc);
-    if (!s) return;
-    s.discarded = true;
-    s.dirty = false;
-    s.dirtySince = 0;
-    if (s.saveTimer) { clearTimeout(s.saveTimer); s.saveTimer = undefined; }
-    sessions.delete(doc);
-    const sockets = [...s.sockets];
-    s.sockets.clear();
-    s.editors.clear();
-    for (const ws of sockets) {
-      try { ws.close(4009, "Draft discarded"); } catch {}
-    }
-    if (s.saving) {
-      void s.saving.finally(() => { try { s.ydoc.destroy(); } catch {} });
-    } else {
-      s.ydoc.destroy();
-    }
+    if (s) closeRoom(s, 4009, "Draft discarded");
   };
 
   /**
@@ -1336,10 +1236,7 @@ export function docService(d: Deps) {
       // so no new edits arrive while dirty rooms are flushing to persistence.
       const flushes: Promise<void>[] = [];
       for (const [, s] of pending) {
-        if (s.saveTimer) {
-          clearTimeout(s.saveTimer);
-          s.saveTimer = undefined;
-        }
+        cancelSave(s);
         for (const ws of [...s.sockets]) {
           try { ws.close(1012, "Service Restart"); } catch {}
         }
