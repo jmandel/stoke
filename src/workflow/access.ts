@@ -37,12 +37,13 @@ export function permitted(
 ) {
   if (!access || !who) return false;
   if (access.administrators.includes(who) && grants.administrator.includes(action)) return true;
-  return (
-    grants.chair.includes(action) &&
-    access.terms.some(
-      (t) =>
-        t.person === who && (t.role === "cochair" || t.role === "chair") && t.start <= day && (!t.end || day <= t.end)
-    )
+  return grants.chair.includes(action) && currentChair(access, who, day);
+}
+
+function currentChair(access: Authority | undefined, who: string, day = new Date().toISOString().slice(0, 10)) {
+  return access?.terms.some(
+    (t) =>
+      t.person === who && (t.role === "cochair" || t.role === "chair") && t.start <= day && (!t.end || day <= t.end)
   );
 }
 
@@ -50,7 +51,7 @@ export function chairAction(tracker: string, from: string | undefined, move: Tra
   return (tracker === "FHIR" || tracker === "CDA") && !!from && from !== move.to;
 }
 
-type Subject = Pick<Issue, "status" | "reporter" | "assignee">;
+type Subject = Pick<Issue, "status" | "reporter" | "assignee" | "placement">;
 // An exception belongs to a particular workflow step, never to all edits
 // by a person who happens to be the reporter or assignee.
 function exception(move: Transition, from?: string) {
@@ -58,7 +59,8 @@ function exception(move: Transition, from?: string) {
   if (move.code === "provide-input" && from === "waiting-for-input" && move.to === "triaged") return "assignee";
 }
 
-export function requiredRole(tracker: string, from: string | undefined, move: Transition) {
+export function requiredRole(tracker: string, from: string | undefined, move: Transition, placement?: Issue["placement"]) {
+  if (placement) return "Co-chair or authorized decision-maker";
   if (chairAction(tracker, from, move)) {
     switch (exception(move, from)) {
       case "reporter":
@@ -81,6 +83,12 @@ export function restriction(
 ) {
   if (!who) return "Choose an account first";
   if (!space) return "Responsible space unavailable";
+  // Community decisions include same-state proposals. The directory exposes
+  // chair terms, while the server checks the policy when populating the form.
+  if (issue?.placement) {
+    if (currentChair(space.authority, who)) return "";
+    return move.name + " requires a co-chair of " + space.name + " or another authorized decision-maker.";
+  }
   if (issue && chairAction(tracker, issue.status, move)) {
     const relation = exception(move, issue.status);
     if ((relation && issue[relation] === who) || permitted(space.authority, who, "transition")) return "";

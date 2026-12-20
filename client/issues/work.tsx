@@ -1,4 +1,4 @@
-import { workflowRestriction, governingSpace, decisionDenial } from "./issueAccess";
+import { workflowRestriction, governingSpace, decisionDenial, errorMessage } from "./issueAccess";
 import { DialogCancel } from "../ui/Dialog";
 import {
   ArrowRight,
@@ -576,7 +576,7 @@ function IssueEditSheet({ form: opened, current, done, close }: {
       if (currentActor() && !controller.signal.aborted)
         report(e instanceof ApiError && [401,403,404].includes(e.status)
           ? "Edit access is no longer available. Your draft is still here."
-          : e instanceof TypeError ? "Couldn’t load the latest issue. Your draft is still here." : (e as Error).message);
+          : e instanceof TypeError ? "Couldn’t load the latest issue. Your draft is still here." : errorMessage(e));
     } finally { load(false); }
   }
   function display(value: EditDraft, field: EditField) {
@@ -593,7 +593,7 @@ function IssueEditSheet({ form: opened, current, done, close }: {
       if (!draft.clear.assignee && who && who !== form.initial.assignee && !users.has(who))
         return report("Select an account ID from the directory.");
       try { submit = form.begin(draft); }
-      catch (e) { return report((e as Error).message); }
+      catch (e) { return report(errorMessage(e)); }
     }
     wait(true);
     fail("");
@@ -768,8 +768,8 @@ function Edit({ issue: i, tracker: t, close, warning }: { issue: Issue; tracker:
       notify("Saved " + i.key);
       close();
       d.refresh();
-    } catch (e: any) {
-      fail(e.message);
+    } catch (e) {
+      fail(errorMessage(e));
     } finally {
       wait(false);
     }
@@ -1239,11 +1239,11 @@ export function WorkflowBar({
       if (request.current !== token || me !== useWorkspace.getState().me) return;
       select({ cache, move, form: result });
       if (!outline) openForm(move, result);
-    } catch (e: any) {
+    } catch (e) {
       if (request.current !== token) return;
       inspect(false);
       const denial = decisionDenial(e);
-      select({ cache, move, error: denial || e.message, denied: !!denial });
+      select({ cache, move, error: denial || errorMessage(e), denied: !!denial });
     }
   }
   function view() {

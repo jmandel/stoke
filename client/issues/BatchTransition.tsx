@@ -1,4 +1,4 @@
-import { governingSpace } from "./issueAccess";
+import { errorMessage, governingSpace } from "./issueAccess";
 import { DialogCancel } from "../ui/Dialog";
 import { prepareCompiler } from "#sdc-compiler";
 import { useEffect, useState } from "react";
@@ -33,6 +33,7 @@ type Row = Progress & {
   move?: Transition;
   form?: DecisionForm;
   draft?: QuestionnaireResponse;
+  calculationError?: FillState["calculationError"];
   overrides?: FillState;
 };
 type Props = { items: Issue[]; move?: Transition; close: () => void; finish: () => void };
@@ -74,8 +75,8 @@ export function BatchTransition({ items, move, close, finish }: Props) {
     });
   }
   function stage(row: Row, answers?: Shared, user = person) {
-    const draft = effectiveAnswers(row.form!, answers, row.overrides, { ...context(row.issue), user });
-    return { ...row, draft: { ...draft, authored: new Date().toISOString() }, checked: undefined, error: undefined };
+    const { calculationError, ...draft } = effectiveAnswers(row.form!, answers, row.overrides, { ...context(row.issue), user });
+    return { ...row, calculationError, draft: { ...draft, authored: new Date().toISOString() }, checked: undefined, error: undefined };
   }
   // Freeze selected revisions until the user explicitly reviews a conflict.
   // BulkEditor remounts this component on account changes.
@@ -94,7 +95,7 @@ export function BatchTransition({ items, move, close, finish }: Props) {
             try {
               const row = await load(issue, signal);
               return row.form ? stage(row, undefined, user) : row;
-            } catch (e: any) {
+            } catch (e) {
               return { issue, tracker: d.trackers.find((t) => t.id === issue.tracker)!, ...failure(e) };
             }
           }),
@@ -108,7 +109,7 @@ export function BatchTransition({ items, move, close, finish }: Props) {
     }
     start()
       .catch((e) => {
-        if (!signal.aborted) fail(e.message);
+        if (!signal.aborted) fail(errorMessage(e));
       })
       .finally(() => {
         if (!signal.aborted) wait("");
@@ -126,7 +127,7 @@ export function BatchTransition({ items, move, close, finish }: Props) {
       const fresh = await load(current, new AbortController().signal);
       if (!fresh.form) return patch(row, { ...fresh, error: undefined, conflict: false });
       edit(stage(fresh, sharedFor(current)));
-    } catch (e: any) {
+    } catch (e) {
       patch(row, { ...failure(e), conflict: row.conflict || failure(e).conflict });
     } finally {
       wait("");
@@ -142,7 +143,7 @@ export function BatchTransition({ items, move, close, finish }: Props) {
         try {
           const result = await transition(row.issue, row.move!, row.draft!, preview);
           patch(row, receipt(row.issue, result, preview));
-        } catch (e: any) {
+        } catch (e) {
           patch(row, failure(e));
         }
       }
@@ -213,6 +214,7 @@ export function BatchTransition({ items, move, close, finish }: Props) {
               const base = effectiveAnswers(editing.form!, sharedFor(editing.issue), undefined, context(editing.issue));
               patch(prior, {
                 ...editing,
+                calculationError: undefined,
                 draft,
                 overrides: rowOverrides(editing.form!.q, base, draft),
                 checked: undefined,
@@ -323,6 +325,7 @@ export function BatchTransition({ items, move, close, finish }: Props) {
                   ) : missingAnswers ? (
                     <small className="iq-needs-input">Needs answers</small>
                   ) : null}
+                  {row.calculationError && <p role="alert">{row.calculationError.message}</p>}
                   {row.error && <p role="alert">{row.error}</p>}
                   {row.draft && !missingAnswers && (
                     <details>

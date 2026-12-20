@@ -1,8 +1,8 @@
 import { checkGuard } from "../../src/workflow/engine";
 import { pollBlock } from "../../src/workflow/poll";
-import { decisionDenial, workflowRestriction } from "./issueAccess";
+import { decisionDenial, errorMessage, errorStatus, workflowRestriction } from "./issueAccess";
+import { reconcileCalculated } from "./repeatedAnswers";
 import {
-  applyCalculated,
   buildItems,
   fillEnv,
   instanceCount,
@@ -39,7 +39,7 @@ export async function loadBatchForm(
   if (!issue.versionId) throw Error("Missing issue revision.");
   try {
     return { ...row, form: await populate(move) };
-  } catch (error: any) {
+  } catch (error) {
     const skipped = decisionDenial(error);
     if (skipped) return { ...row, skipped };
     throw error;
@@ -102,12 +102,13 @@ export function sharedQuestionnaire(forms: Questionnaire[]): Questionnaire {
 }
 
 export type Shared = { q: Questionnaire; qr: QuestionnaireResponse };
+type BatchDraft = QuestionnaireResponse & Pick<FillState, "calculationError">;
 export function effectiveAnswers(
   form: DecisionForm,
   shared?: Shared,
   overrides?: FillState,
   context: LaunchContext = {},
-): QuestionnaireResponse {
+): BatchDraft {
   const { q, qr } = form;
   const state = stateFromResponse(q, qr);
   if (shared) {
@@ -135,7 +136,11 @@ export function effectiveAnswers(
   }
   Object.assign(state.answers, overrides?.answers);
   Object.assign(state.groups, overrides?.groups);
-  const calculated = applyCalculated(q, state, context);
+  const calculated = reconcileCalculated(q, state, context);
+  if (calculated.calculationError) {
+    const item = buildItems(q, calculated, undefined, true);
+    return { ...qr, status: "in-progress", item: item.length ? item : undefined, calculationError: calculated.calculationError };
+  }
   const item = buildItems(q, calculated, fillEnv(q, calculated, context));
   return { ...qr, status: "completed" as const, item: item.length ? item : undefined };
 }
@@ -164,9 +169,9 @@ export function stageUnchanged<T>(eligible: T[], stage: (row: T) => T) {
   return (current: T[]) => current.map((row) => staged.get(row) ?? row);
 }
 
-type DraftRow = Progress & { draft?: QuestionnaireResponse; form?: { q: Questionnaire } };
+type DraftRow = Progress & Pick<FillState, "calculationError"> & { draft?: BatchDraft; form?: { q: Questionnaire } };
 export function rowNeedsInput(row: DraftRow, context: LaunchContext = {}): boolean {
-  if (!row.draft) return true;
+  if (!row.draft || row.calculationError || row.draft.calculationError) return true;
   if (!row.form) return false;
   const { q } = row.form;
   const state = stateFromResponse(q, row.draft);
@@ -179,8 +184,9 @@ export function batchPlan<T extends DraftRow>(rows: T[], context: (row: T) => La
   const checked = ready && remaining.every((row) => row.checked);
   return { remaining, ready, checked, missing };
 }
-export function failure(e: Error & { status?: number }): Progress {
-  return { checked: undefined, error: e.message, conflict: e.status === 409 || e.status === 412 };
+export function failure(e: unknown): Progress {
+  const status = errorStatus(e);
+  return { checked: undefined, error: errorMessage(e), conflict: status === 409 || status === 412 };
 }
 export function receipt(i: Issue, result: any, preview: boolean): Progress {
   if (preview) {

@@ -1,6 +1,7 @@
 import { decisionDenial, workflowRestriction } from "./issueAccess";
 import { expect, test } from "bun:test";
-import { joinTracker, type Issue, type Space } from "../../src/model";
+import { SDC } from "../../src/forms/sdc";
+import { transitionsFrom, joinTracker, type Issue, type Space } from "../../src/model";
 import { responseFrom, stateFromResponse, type QItem, type Questionnaire } from "../../src/forms/model";
 import { FHIR_FEEDBACK } from "../../src/workflow/hl7";
 import { ApiError } from "../api";
@@ -14,6 +15,7 @@ import {
   pending,
   receipt,
   revisionChanges,
+  rowNeedsInput,
   rowOverrides,
   sharedQuestionnaire,
   stageUnchanged,
@@ -194,17 +196,17 @@ test("a delayed shared lookup cannot undo withdrawals or changes to eligible row
 test("WorkflowBar and batch transitions check the responsible unit's official home", async () => {
   const home: Space = {
     id: "home", homeUnit: "unit", name: "Group", key: "G", description: "", color: "", trackers: [], members: [],
-    authority: { administrators: ["admin"], terms: [] },
+    authority: { administrators: ["admin"], terms: [{ person: "chair", role: "cochair", start: "2020-01-01" }] },
   };
   const community = { ...issue, placement: { responsibleUnit: "unit" } };
   const move = batchAction(tracker, community)!;
   expect(workflowRestriction([home], community, move, "reader", tracker.key)).toContain("co-chair of Group");
-  expect(workflowRestriction([home], community, move, "admin", tracker.key)).toBe("");
+  expect(workflowRestriction([home], community, move, "chair", tracker.key)).toBe("");
   const blocked = await loadBatchForm(community, tracker, move, [home], "reader", async () => {
     throw Error("should not fetch a blocked form");
   });
   expect("skipped" in blocked && blocked.skipped).toContain("co-chair of Group");
-  const denied = await loadBatchForm(community, tracker, move, [home], "admin", async () => {
+  const denied = await loadBatchForm(community, tracker, move, [home], "chair", async () => {
     throw new ApiError(403, { error: "Restricted" });
   });
   expect("skipped" in denied && denied.skipped).toContain("Restricted");
@@ -218,4 +220,74 @@ test("denied forms are skipped while temporary failures remain retryable", () =>
     expect(pending({ skipped })).toBe(false);
   }
   expect(decisionDenial(new ApiError(503, {}))).toBeUndefined();
+});
+
+test("FHIR-60151 requires Financial Management decision authority for resolution and proposal edits", async () => {
+  const home: Space = {
+    id: "home", homeUnit: "fm", name: "Financial Management", key: "FM", description: "", color: "", trackers: [], members: [],
+    authority: {
+      administrators: ["u-you", "preview-admin"],
+      terms: [{ person: "fm-chair", role: "cochair", start: "2020-01-01" }],
+    },
+  };
+  const community = { ...issue, key: "FHIR-60151", placement: { responsibleUnit: "fm" } };
+  const moves = transitionsFrom(tracker, community.status, community.type);
+  for (const code of ["resolve-change", "propose"]) {
+    const move = moves.find(m => m.code === code)!;
+    expect(move.to === community.status).toBe(code === "propose");
+    for (const actor of ["u-you", "preview-admin", "sim-ballot-c"]) {
+      const reason = workflowRestriction([home], community, move, actor, tracker.key);
+      expect(reason).toContain("co-chair of Financial Management");
+      expect(reason).not.toContain("issue administrator");
+      const row = await loadBatchForm(community, tracker, move, [home], actor, async () => {
+        throw Error("Blocked actions should not populate");
+      });
+      expect(row).toMatchObject({ skipped: reason });
+    }
+    expect(workflowRestriction([home], community, move, "fm-chair", tracker.key)).toBe("");
+    expect(workflowRestriction([home], { ...issue, space: home.id }, move, "u-you", tracker.key)).toBe("");
+  }
+});
+
+const calculated = (expression: string) => [{ url: SDC.calculatedExpression, valueExpression: { expression } }];
+
+test("batch calculations keep child answers with their parent after shared answers reorder it", () => {
+  const source: QItem = { linkId: "source", type: "string", repeats: true };
+  const form = q(source, {
+    linkId: "parent", type: "string", repeats: true,
+    extension: calculated("item.where(linkId='source').answer.value"),
+    item: [{ linkId: "child", type: "string" }],
+  });
+  const parent = (valueString: string) => ({
+    valueString, item: [{ linkId: "child", answer: [{ valueString: "of " + valueString }] }],
+  });
+  const qr = responseFrom(form, { source: ["A", "B"] });
+  qr.item!.push({ linkId: "parent", answer: [parent("A"), parent("B")] });
+  const shared = { q: q(source), qr: responseFrom(q(source), { source: ["B", "A"] }) };
+  const draft = effectiveAnswers({ q: form, qr }, shared);
+  expect(draft.item?.find(i => i.linkId === "parent")?.answer).toEqual([parent("B"), parent("A")]);
+});
+
+test("a non-converging optional calculation blocks preview and submission", () => {
+  const form = q({ linkId: "x", type: "integer", extension: calculated("iif(item.where(linkId='x').answer.value.exists(), {}, 1)") });
+  const result = effectiveAnswers({ q: form, qr: responseFrom(form, {}) });
+  expect(result.calculationError?.message).toContain("converge");
+  const { calculationError, ...draft } = result;
+  for (const row of [{ draft: result, form: { q: form } }, { draft, calculationError, form: { q: form }, checked: "OK" }]) {
+    expect(rowNeedsInput(row)).toBeTrue();
+    const plan = batchPlan([row]);
+    expect(plan.missing.has(row)).toBeTrue();
+    expect(plan.ready).toBeFalse();
+    expect(plan.checked).toBeFalse();
+  }
+});
+
+test("unknown rejections remain retryable and structured denials retain their message", () => {
+  for (const value of [null, undefined, "string", 42, false, Error("temporary")]) {
+    expect(decisionDenial(value)).toBeUndefined();
+    expect(failure(value).error).toBeTruthy();
+  }
+  expect(decisionDenial(Error("Permission denied by policy"))).toBe("Permission denied by policy");
+  expect(decisionDenial({ status: 403 })).toBe("Permission denied.");
+  expect(decisionDenial({ status: 403, message: "Restricted" })).toBe("Permission denied. Restricted");
 });

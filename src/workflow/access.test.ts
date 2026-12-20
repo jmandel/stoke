@@ -54,3 +54,14 @@ test("Submitter and assignee exceptions cannot be repurposed to record decisions
     expect(requiredRole("FHIR", issue.status, action)).toContain(who === "owner" ? "Assignee" : "Submitter");
   }
 });
+
+test("community proposal and resolution labels reflect decision authority even for same-state moves", () => {
+  const placed = { ...issue, placement: { responsibleUnit: "a" } };
+  for (const action of [move("propose-waiting", issue.status), move("resolve-change", "resolved-change-required")]) {
+    expect(requiredRole("FHIR", issue.status, action, placed.placement)).toBe("Co-chair or authorized decision-maker");
+    const reason = restriction(action, space, "admin", "FHIR", placed);
+    expect(reason).toContain("co-chair of Group A");
+    expect(reason).not.toContain("administrator");
+    expect(restriction(action, space, "admin", "FHIR", issue)).toBe("");
+  }
+});

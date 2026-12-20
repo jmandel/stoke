@@ -109,7 +109,7 @@ export function WorkflowForm({
             </>
           )}
           {issue.placement?.responsibleUnit && <small>{groupHistory(issue, spaces)}</small>}
-          {space && <small>{requiredRole(tracker.key, issue.status, move)}</small>}
+          {space && <small>{requiredRole(tracker.key, issue.status, move, issue.placement)}</small>}
         </div>
       )}
       {tracker.key === "PSS" && issue?.type === "pss-approval" && issue.status === "review" && move && (
