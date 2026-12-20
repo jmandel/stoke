@@ -1,19 +1,29 @@
 // Every editor instance has a unique key, even when a browser duplicates a tab
 // (which can clone sessionStorage) or when an older session is still leaving.
+export type SerializedFields = Record<string, { prose: boolean; value: string | any[] }>;
+
 export type Backup = {
   title: string;
   text: string;
   baseTitle: string;
   baseText: string;
+  fields?: SerializedFields;
+  baseFields?: SerializedFields;
   at: number;
 };
 export type SavedCopy = Backup & { key: string };
+
+const sameFields = (a?: SerializedFields, b?: SerializedFields) =>
+  JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+const validFields = (f: unknown): f is SerializedFields | undefined =>
+  f === undefined || (typeof f === "object" && f !== null && !Array.isArray(f));
 
 export function recoveryCopies(
   store: Storage,
   prefix: string,
   active: Set<string>,
-  saved: { title: string; text: string }
+  saved: { title: string; text: string; fields?: SerializedFields }
 ) {
   const copies: SavedCopy[] = [];
   // Freeze keys first, since removing obsolete copies changes the indexes.
@@ -32,10 +42,15 @@ export function recoveryCopies(
     if (
       !c ||
       !Number.isFinite(c.at) ||
-      [c.title, c.text, c.baseTitle, c.baseText].some((v) => typeof v !== "string")
+      [c.title, c.text, c.baseTitle, c.baseText].some((v) => typeof v !== "string") ||
+      !validFields(c.fields) ||
+      !validFields(c.baseFields)
     )
       continue;
-    if ((c.title === saved.title && c.text === saved.text) || (c.title === c.baseTitle && c.text === c.baseText)) {
+    if (
+      (c.title === saved.title && c.text === saved.text && sameFields(c.fields, saved.fields)) ||
+      (c.title === c.baseTitle && c.text === c.baseText && sameFields(c.fields, c.baseFields))
+    ) {
       if (store.getItem(key) === raw) store.removeItem(key);
       continue;
     }

@@ -11,7 +11,7 @@ import { scanAll } from "../scan";
 import { CS_WIKI, EXT_PAGE } from "../wiki/model";
 import { propSchema, readProps, withProps, type PropDef } from "./properties";
 import { actionExtension, actionItems, actionsOf, assignIds, EXT_ACTION } from "./checklist";
-import { EXT_MENTION, embedsOf, mentionsOf, namedInEmbed, pageLinkExtension, pageLinksOf, transclusionsOf, type PageLink } from "./model";
+import { EXT_MENTION, embedsOf, mentionsOf, namedInEmbed, pageLinkExtension, pageLinksOf, pageLinksStored, storedTarget, transclusionsOf, type PageLink } from "./model";
 
 const sectionMd = (s: any) => (s?.extension || []).find((e: any) => e.url === EXT_PAGE.markdown)?.valueMarkdown ?? "";
 const isProps = (s: any) => (s?.code?.coding || []).some((c: any) => c.system === CS_WIKI && c.code === "properties");
@@ -101,14 +101,25 @@ export function pageStamper(read: Read, directory?: () => Promise<ReturnType<typ
     const t = await read(`Composition/${id}`);
     return t ? propSchema(propsMarkdownOf(t)) : undefined;
   }
-  /** Resolve titles and names; unresolved references are left out (the editor shows them as missing). */
-  async function linksFor(c: any): Promise<PageLink[]> {
+  /** Resolve titles and names; preserve existing resolved targets on `prev` when the reference text is unchanged. */
+  async function linksFor(c: any, prev?: any): Promise<PageLink[]> {
     const refs = referencesOf(c);
     if (!refs.length) return [];
+    const prevLinks = prev ? pageLinksStored(prev, EXT.link) : [];
+    const kept = new Map<string, PageLink>();
+    const unresolved: typeof refs = [];
+    for (const r of refs) {
+      const existing = storedTarget(prevLinks, r.type, r.text);
+      if (existing) {
+        kept.set(`${r.type}|${r.text}`, { type: r.type, target: existing, text: r.text });
+      } else {
+        unresolved.push(r);
+      }
+    }
     const space = c.subject?.reference;
-    const titles = [...new Set(refs.filter((r) => r.page).map((r) => r.page!))];
-    const tplNames = [...new Set(refs.filter((r) => r.kind === "template").map((r) => r.text))];
-    const formNames = [...new Set(refs.filter((r) => r.kind === "form").map((r) => r.text))];
+    const titles = [...new Set(unresolved.filter((r) => r.page).map((r) => r.page!))];
+    const tplNames = [...new Set(unresolved.filter((r) => r.kind === "template").map((r) => r.text))];
+    const formNames = [...new Set(unresolved.filter((r) => r.kind === "form").map((r) => r.text))];
     const search = async (path: string) => ((await read(path))?.entry || []).map((e: any) => e.resource);
     const [pages, tpls, forms] = await Promise.all([
       titles.length ? search(`Composition?title:exact=${titles.map((t) => enc(t).replace(/%2C/g, "%5C,")).join(",")}&status=final,amended&_elements=id,title,subject,type,extension&_count=200`) : [],
@@ -122,6 +133,11 @@ export function pageStamper(read: Read, directory?: () => Promise<ReturnType<typ
     };
     const out: PageLink[] = [];
     for (const r of refs) {
+      const priorHit = kept.get(`${r.type}|${r.text}`);
+      if (priorHit) {
+        out.push(priorHit);
+        continue;
+      }
       let hit: any;
       if (r.page) hit = pick(pages, r.page, (x) => x.subject?.reference === space);
       else if (r.kind === "template") hit = pick(tpls, r.text, (x) => x.subject?.reference === space);
@@ -130,9 +146,9 @@ export function pageStamper(read: Read, directory?: () => Promise<ReturnType<typ
     }
     return out;
   }
-  /** `prev`: the stored version this write replaces (for a new draft, its page), so action items keep their ids. */
+  /** `prev`: the stored version this write replaces (for a new draft, its page), so action items and links keep their ids. */
   return async function stamp(c: any, prev?: any): Promise<any> {
-    const [schema, person, links] = await Promise.all([schemaFor(c), personFn(), linksFor(c)]);
+    const [schema, person, links] = await Promise.all([schemaFor(c), personFn(), linksFor(c, prev)]);
     return stampPage(c, { schema, person, links, prev });
   };
 }

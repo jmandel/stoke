@@ -155,3 +155,41 @@ test("mergeStructuredFields preserves unsaved prose and scalar edits across serv
   expect((serverDoc.getMap("fields").get("summary") as Y.Text).toString()).toBe("Line 1 LOCAL\nLine 2 PEER");
   expect(serverDoc.getMap("fields").get("status")).toEqual([{ valueString: "reviewed" }]);
 });
+
+test("H9: mergeStructuredFields preserves concurrent additions to a repeating typed field", () => {
+  const makeTags = (tags: string[]) => ({
+    form: "wg-minutes",
+    qr: {
+      resourceType: "QuestionnaireResponse" as const,
+      id: "page-answers",
+      status: "in-progress" as const,
+      questionnaire: "http://example.org/Questionnaire/wg-minutes",
+      item: [
+        {
+          linkId: "tags",
+          text: "Tags",
+          answer: tags.map((valueString) => ({ valueString })),
+        },
+      ],
+    },
+  });
+  const baseDoc = new Y.Doc();
+  Y.applyUpdate(baseDoc, seedDoc("Minutes", "", "lin-1", makeTags(["alpha"])));
+  const baseSnap = snapshotStructuredFields(baseDoc)!;
+
+  const localDoc = new Y.Doc();
+  Y.applyUpdate(localDoc, Y.encodeStateAsUpdate(baseDoc));
+  localDoc.getMap("fields").set("tags", [{ valueString: "alpha" }, { valueString: "local-tag" }]);
+  const localSnap = snapshotStructuredFields(localDoc)!;
+
+  const serverDoc = new Y.Doc();
+  Y.applyUpdate(serverDoc, seedDoc("Minutes", "", "lin-2", makeTags(["alpha", "peer-tag"])));
+  const serverSnap = snapshotStructuredFields(serverDoc)!;
+
+  expect(mergeStructuredFields(serverDoc, baseSnap, serverSnap, localSnap)).toBe(true);
+  expect(serverDoc.getMap("fields").get("tags")).toEqual([
+    { valueString: "alpha" },
+    { valueString: "peer-tag" },
+    { valueString: "local-tag" },
+  ]);
+});

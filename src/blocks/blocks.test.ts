@@ -354,25 +354,34 @@ describe("live lists: count columns", () => {
     expect(resolved.error).toBeUndefined();
     expect(resolved.rows.map(r => r.cells.form.text).sort()).toEqual([forms[0].title, forms[1].url].sort());
   });
-  test("a count over many rows is split into searches of 8 rows' values, in parallel; the counts are the same", async () => {
-    const many = Array.from({ length: 20 }, (_, n) => ({ resourceType: "Questionnaire", id: `f${n}`, url: `https://x/Questionnaire/f${n}`, title: `Form ${String(n).padStart(2, "0")}`, status: "active", version: "1" }));
+  test("a count over many rows is split into searches of 25 rows' values with bounded concurrency; the counts are the same", async () => {
+    const many = Array.from({ length: 60 }, (_, n) => ({ resourceType: "Questionnaire", id: `f${n}`, url: `https://x/Questionnaire/f${n}`, title: `Form ${String(n).padStart(2, "0")}`, status: "active", version: "1" }));
     const answers = many.flatMap((f, n) => Array.from({ length: n % 3 }, (_, k) => ({ resourceType: "QuestionnaireResponse", id: `a${n}-${k}`, questionnaire: `${f.url}|1`, author: { reference: "Practitioner/u-anne" }, status: "completed" })));
     const asked: string[] = [];
+    let inflight = 0, peak = 0;
     const io2: IO = {
       async get(path: string) {
         asked.push(path);
-        const q = new URLSearchParams(path.split("?")[1] ?? "");
-        if (path.startsWith("Questionnaire?")) return { entry: many.map((resource) => ({ resource })) };
-        if (path.startsWith("QuestionnaireResponse?")) {
-          const want = (q.get("questionnaire") ?? "").split(",").filter(Boolean);
-          return { entry: answers.filter((r) => !want.length || want.includes(r.questionnaire.split("|")[0])).map((resource) => ({ resource })) };
+        inflight++;
+        peak = Math.max(peak, inflight);
+        await new Promise((r) => setTimeout(r, 2));
+        try {
+          const q = new URLSearchParams(path.split("?")[1] ?? "");
+          if (path.startsWith("Questionnaire?")) return { entry: many.map((resource) => ({ resource })) };
+          if (path.startsWith("QuestionnaireResponse?")) {
+            const want = (q.get("questionnaire") ?? "").split(",").filter(Boolean);
+            return { entry: answers.filter((r) => !want.length || want.includes(r.questionnaire.split("|")[0])).map((resource) => ({ resource })) };
+          }
+          return { entry: [] };
+        } finally {
+          inflight--;
         }
-        return { entry: [] };
       },
     };
     const r = await resolveEmbed(embed("```forms\nshow title, count(responses where form = row) as Answers\n```"), ctx, io2);
     expect(r.error).toBeUndefined();
-    expect(asked.filter((p) => p.startsWith("QuestionnaireResponse?")).length).toBe(3); // 20 rows: 8 + 8 + 4
+    expect(asked.filter((p) => p.startsWith("QuestionnaireResponse?")).length).toBe(3); // 60 rows: 25 + 25 + 10
+    expect(peak).toBeLessThanOrEqual(4);
     const byTitle = new Map(r.rows.map((x) => [x.cells.title.text, x.cells["count:1"].text]));
     expect(many.every((f, n) => byTitle.get(f.title) === String(n % 3))).toBe(true);
   });
@@ -509,4 +518,69 @@ test("editable table marks coexist with older checkboxes and literal examples", 
   expect(actionItems(literal,h=>h)).toEqual([]);
   expect(splitAsides(literal).aside).toBe("");
   expect(markdownToSections(literal)).toHaveLength(1);
+});
+
+describe("R3 audit regressions (H5, H6, H7, H8)", () => {
+  test("H5: pageStamper preserves existing resolved link-target IDs on prev after target rename", async () => {
+    const { pageStamper } = await import("./stamp");
+    const { pageLinksStored } = await import("./model");
+    const { EXT } = await import("../model");
+    const read = async (path: string) => {
+      // Simulate a new unrelated page now titled "Plan" (the original Plan was renamed to Roadmap)
+      if (path.startsWith("Composition?title:exact=")) {
+        return { entry: [{ resource: { resourceType: "Composition", id: "new-plan", title: "Plan", subject: { reference: "Group/g-ev" } } }] };
+      }
+      return { entry: [] };
+    };
+    const stamp = pageStamper(read, async () => () => undefined);
+    const prev = stampPage(page("b", "Page B", "g-ev", "See [[Plan]] for details."), {
+      person: () => undefined,
+      links: [{ type: "links to", target: "Composition/orig-plan", text: "Plan" }],
+    });
+    const next = page("b", "Page B", "g-ev", "See [[Plan]] for updated details.");
+    const stamped = await stamp(next, prev);
+    const links = pageLinksStored(stamped, EXT.link);
+    expect(links).toEqual([{ type: "links to", target: "Composition/orig-plan", text: "Plan" }]);
+  });
+
+  test("H6: resolveValue and titleParam escape commas in page, template, and form titles", async () => {
+    const asked: string[] = [];
+    const io: IO = {
+      async get(path) {
+        asked.push(path);
+        return { entry: [] };
+      },
+    };
+    await resolveEmbed(embed('```pages\nunder "Foo, Bar"\n```'), ctx, io);
+    await resolveEmbed(embed('```pages\nfrom template "Alpha, Beta"\n```'), ctx, io);
+    await resolveEmbed(embed('```responses\nform = "Form, One"\n```'), ctx, io);
+    await resolveEmbed(embed('```pages\ntitle = "Hello, World"\n```'), ctx, io);
+    expect(asked.some((p) => p.includes("title:exact=Foo%5C,%20Bar"))).toBe(true);
+    expect(asked.some((p) => p.includes("title:exact=Alpha%5C,%20Beta"))).toBe(true);
+    expect(asked.some((p) => p.includes("title:exact=Form%5C,%20One"))).toBe(true);
+    expect(asked.some((p) => p.includes("title:exact=Hello%5C,%20World"))).toBe(true);
+  });
+
+  test("H7: text ~ inside OR or NOT returns an error instead of matching every page", async () => {
+    const r = await resolveEmbed(embed('```pages\ntext ~ "budget" OR space = EV\n```'), ctx, fakeIO([]));
+    expect(r.error).toContain("text ~");
+    expect(r.rows).toEqual([]);
+  });
+
+  test("H8: renderBlocks bounds concurrent embed searches", async () => {
+    let inflight = 0, peak = 0;
+    const io: IO = {
+      async get() {
+        inflight++;
+        peak = Math.max(peak, inflight);
+        await new Promise((r) => setTimeout(r, 5));
+        inflight--;
+        return { entry: [] };
+      },
+    };
+    const md = Array.from({ length: 10 }, () => "```pages\nspace = EV\n```").join("\n\n");
+    const out = await renderBlocks(md, { id: "ev", subject: { reference: "Group/g-ev" } }, ctx, io);
+    expect(out.embeds).toHaveLength(10);
+    expect(peak).toBeLessThanOrEqual(3);
+  });
 });

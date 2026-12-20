@@ -57,6 +57,7 @@ export interface DocWsData {
   kind: "doc";
   doc: string;
   session: string;
+  lineage?: string;
   principal: DocPrincipal;
   whoName: string;
 }
@@ -80,7 +81,13 @@ export type DocPersist = (doc: string, snap: {
   lineage: string;
   contributors: string[];
   actor: DocPrincipal;
-}) => Promise<{ base: string; hash: string } | undefined>;
+}) => Promise<{
+  base: string;
+  hash: string;
+  mergedTitle?: string;
+  mergedMarkdown?: string;
+  mergedStructured?: StructuredData;
+} | undefined>;
 
 interface Editor { who: string; expires: number; seen: number; awareness?: Uint8Array; clientId?: number; clock?: number; ws?: ServerWebSocket<DocWsData> }
 interface Session {
@@ -92,12 +99,13 @@ interface Session {
   hash?: string;
   editors: Map<string, Editor>;
   sockets: Set<ServerWebSocket<DocWsData>>;
-  knownSessions: Set<string>;
   active: number;
   lastAuthCheck: number;
   dirty: boolean;
   dirtySince: number;
   dirtySeq: number;
+  savingSeq?: number;
+  discarded?: boolean;
   retryAttempts: number;
   persistExhausted: boolean;
   lastActor?: DocPrincipal;
@@ -458,17 +466,18 @@ export function docService(d: Deps) {
 
   // ---------- Server-side debounced persistence ----------
   async function flushPersist(s: Session): Promise<void> {
-    if (!d.persist || !s.dirty || !s.lastActor) return;
+    if (!d.persist || !s.dirty || !s.lastActor || s.discarded) return;
     if (s.saving) {
-      const prevSeq = s.dirtySeq;
+      const prevSeq = s.savingSeq ?? s.dirtySeq;
       await s.saving;
-      // Only re-flush immediately when new edits arrived during the in-flight save;
+      // Re-flush immediately when new edits arrived during the in-flight save;
       // failed-save retries are driven by the exponential-backoff timer.
-      if (s.dirty && s.dirtySeq !== prevSeq) return flushPersist(s);
+      if (s.dirty && !s.discarded && sessions.get(s.doc) === s && s.dirtySeq !== prevSeq) return flushPersist(s);
       return;
     }
     if (s.saveTimer) { clearTimeout(s.saveTimer); s.saveTimer = undefined; }
     const actor = s.lastActor;
+    s.savingSeq = s.dirtySeq;
     s.dirty = false;
     s.dirtySince = 0;
     let failed = false;
@@ -491,14 +500,61 @@ export function docService(d: Deps) {
           contributors: contributorsOf(s.doc),
           actor,
         });
+        if (s.discarded || sessions.get(s.doc) !== s) return;
         s.retryAttempts = 0;
         s.persistExhausted = false;
         if (res) {
+          // If persistence 3-way merged external draft changes (e.g. $tick or agent write),
+          // fold them into the live room so connected peers stay in sync and don't revert them.
+          if (res.mergedTitle !== undefined || res.mergedMarkdown !== undefined || res.mergedStructured !== undefined) {
+            let update: Uint8Array | undefined;
+            s.ydoc.once("update", (u: Uint8Array) => { update = u; });
+            s.ydoc.transact(() => {
+              if (res.mergedTitle !== undefined && s.ydoc.getMap("meta").get("title") === title) {
+                s.ydoc.getMap("meta").set("title", res.mergedTitle);
+              }
+              if (res.mergedMarkdown !== undefined && !structuredRead) {
+                const body = s.ydoc.getText("markdown");
+                const edits = threeWay(markdown, body.toString(), res.mergedMarkdown);
+                for (const e of edits) {
+                  if (e.to > e.from) body.delete(e.from, e.to - e.from);
+                  if (e.insert) body.insert(e.from, e.insert);
+                }
+              }
+              if (res.mergedStructured && structuredRead) {
+                const fieldsMap = s.ydoc.getMap("fields");
+                const snapById = new Map<string, any>((structuredRead.data.qr.item ?? []).map((i: any) => [i.linkId, i]));
+                for (const item of res.mergedStructured.qr.item ?? []) {
+                  const raw = fieldsMap.get(item.linkId);
+                  if (raw instanceof Y.Text) {
+                    const snapText = snapById.get(item.linkId)?.answer?.[0]?.valueString ?? "";
+                    const nextText = item.answer?.[0]?.valueString ?? "";
+                    const edits = threeWay(snapText, raw.toString(), nextText);
+                    for (const e of edits) {
+                      if (e.to > e.from) raw.delete(e.from, e.to - e.from);
+                      if (e.insert) raw.insert(e.from, e.insert);
+                    }
+                  } else {
+                    const snapAns = snapById.get(item.linkId)?.answer ?? [];
+                    const nextAns = item.answer ?? [];
+                    if (JSON.stringify(raw ?? []) === JSON.stringify(snapAns) && JSON.stringify(nextAns) !== JSON.stringify(snapAns)) {
+                      fieldsMap.set(item.linkId, structuredClone(nextAns));
+                    }
+                  }
+                }
+              }
+            }, "server-merge");
+            if (update && update.length > 2) {
+              s.approx += update.length;
+              broadcastWs(s, encodeWsSync(WS_SYNC_UPDATE, update));
+            }
+          }
           s.base = res.base;
           s.hash = res.hash || snapHash;
           broadcastWs(s, encodeWsMeta({ type: "checkpoint", base: res.base, hash: s.hash }));
         }
       } catch (e: any) {
+        if (s.discarded || sessions.get(s.doc) !== s) return;
         failed = true;
         s.dirty = true;
         s.dirtySince ||= now();
@@ -524,25 +580,35 @@ export function docService(d: Deps) {
             s.persistExhausted = true;
           }
         } else {
+          // Transient errors (5xx, DB blip, network) keep retrying at the capped backoff
+          // instead of giving up after ~3s and letting sweep() drop dirty edits.
           s.retryAttempts += 1;
-          if (s.retryAttempts >= maxPersistRetries) {
-            s.persistExhausted = true;
-          }
         }
         broadcastWs(s, encodeWsMeta({ type: "error", message: String(e?.message ?? "Save failed") }));
       } finally {
         s.saving = undefined;
-        if (!stopping && sessions.get(s.doc) === s) {
+        s.savingSeq = undefined;
+        if (!stopping && !s.discarded && sessions.get(s.doc) === s) {
           if (failed && !s.persistExhausted) {
-            const backoff = Math.min(retryMaxMs, retryBaseMs * 2 ** (s.retryAttempts - 1));
+            const backoff = Math.min(retryMaxMs, retryBaseMs * 2 ** Math.min(10, s.retryAttempts - 1));
             if (s.saveTimer) clearTimeout(s.saveTimer);
             s.saveTimer = setTimeout(() => {
               s.saveTimer = undefined;
               if (sessions.get(s.doc) === s) void flushPersist(s).catch(() => {});
             }, backoff);
             (s.saveTimer as any).unref?.();
-          } else if (!failed && s.dirty && !s.saveTimer && s.sockets.size === 0) {
-            void flushPersist(s).catch(() => {});
+          } else if (!failed && s.dirty && !s.saveTimer) {
+            if (s.sockets.size === 0) {
+              void flushPersist(s).catch(() => {});
+            } else {
+              const elapsed = now() - (s.dirtySince || now());
+              const delay = elapsed >= saveMaxMs ? 0 : Math.min(saveIdleMs, saveMaxMs - elapsed);
+              s.saveTimer = setTimeout(() => {
+                s.saveTimer = undefined;
+                if (sessions.get(s.doc) === s) void flushPersist(s).catch(() => {});
+              }, delay);
+              (s.saveTimer as any).unref?.();
+            }
           }
         }
       }
@@ -573,28 +639,35 @@ export function docService(d: Deps) {
   // ---------- Native Bun WebSocket endpoint (/ws/doc/<docId>) ----------
   async function getOrSeedSession(doc: string): Promise<Session> {
     const existing = sessions.get(doc);
-    if (existing) return existing;
+    const existingIdle = existing && existing.sockets.size === 0 && existing.editors.size === 0 && !existing.dirty && !existing.saving;
+    if (existing && (!existingIdle || !d.seed)) return existing;
     const inflight = seeding.get(doc);
     if (inflight) return inflight;
-    ensureSessionCapacity();
+    if (!existing) ensureSessionCapacity();
     const task = (async () => {
+      const seeded = d.seed ? await d.seed(doc) : undefined;
+      const current = sessions.get(doc);
+      if (current) {
+        const stillIdle = current.sockets.size === 0 && current.editors.size === 0 && !current.dirty && !current.saving;
+        if (!stillIdle || !seeded || seeded.base === current.base) return current;
+        destroySession(doc, current);
+      } else {
+        ensureSessionCapacity();
+      }
       const t = now();
       const ydoc = new Y.Doc();
       let base: string | undefined;
       let hash: string | undefined;
-      if (d.seed) {
-        const seeded = await d.seed(doc);
-        if (seeded) {
-          ydoc.transact(() => {
-            ydoc.getMap("meta").set("title", seeded.title);
-            if (!seeded.structured && seeded.markdown) ydoc.getText("markdown").insert(0, seeded.markdown);
-          });
-          if (seeded.structured) {
-            seedStructuredDoc(ydoc, seeded.structured, { before: seeded.before, after: seeded.after });
-          }
-          base = seeded.base;
-          hash = docHash(seeded.title, seeded.structured ? "" : seeded.markdown, readStructuredDoc(ydoc));
+      if (seeded) {
+        ydoc.transact(() => {
+          ydoc.getMap("meta").set("title", seeded.title);
+          if (!seeded.structured && seeded.markdown) ydoc.getText("markdown").insert(0, seeded.markdown);
+        });
+        if (seeded.structured) {
+          seedStructuredDoc(ydoc, seeded.structured, { before: seeded.before, after: seeded.after });
         }
+        base = seeded.base;
+        hash = docHash(seeded.title, seeded.structured ? "" : seeded.markdown, readStructuredDoc(ydoc));
       }
       const s: Session = {
         doc,
@@ -605,7 +678,6 @@ export function docService(d: Deps) {
         hash,
         editors: new Map(),
         sockets: new Set(),
-        knownSessions: new Set(),
         active: t,
         lastAuthCheck: t,
         dirty: false,
@@ -669,10 +741,12 @@ export function docService(d: Deps) {
       }
       const whoName = await nameOf(p.practitioner);
       const session = url.searchParams.get("session");
+      const lineage = url.searchParams.get("lineage");
       const data: DocWsData = {
         kind: "doc",
         doc,
         session: session && SESSION_RE.test(session) ? session : randomUUID().replace(/-/g, "").slice(0, 16),
+        lineage: lineage && LINEAGE_RE.test(lineage) ? lineage : undefined,
         principal: p,
         whoName,
       };
@@ -711,14 +785,11 @@ export function docService(d: Deps) {
       s.editors.set(session, { who: principal.practitioner!, expires: t + EDITOR_TTL_MS, seen: t, ws });
       s.active = t;
       // Welcome metadata + sync handshake + active cursors.
-      // Fresh sessions on this lineage receive initial state (WS_SYNC_STEP2) + server state vector;
-      // reconnecting sessions on the same lineage receive only WS_SYNC_STEP1 so they reply with
-      // their state vector and receive only the minimal diff (preventing full-state reconnect storms).
-      const reconnecting = s.knownSessions.has(session);
-      if (!reconnecting) {
-        if (s.knownSessions.size >= 5_000) s.knownSessions.clear();
-        s.knownSessions.add(session);
-      }
+      // Only skip full initial state (WS_SYNC_STEP2) when the client explicitly presents a
+      // matching room lineage (proving this CoSession instance still holds the document);
+      // reopening a page in the same tab creates a fresh CoSession with no lineage and MUST
+      // receive WS_SYNC_STEP2.
+      const reconnecting = Boolean(ws.data.lineage && ws.data.lineage === s.lineage);
       const uniquePeople = uniqueEditors(s, t);
       ws.send(encodeWsMeta({ type: "welcome", lineage: s.lineage, base: s.base, hash: s.hash, editors: uniquePeople }));
       if (!reconnecting) {
@@ -775,6 +846,7 @@ export function docService(d: Deps) {
           try {
             const diff = Y.encodeStateAsUpdate(s.ydoc, frame.payload);
             ws.send(encodeWsSync(WS_SYNC_STEP2, diff));
+            ws.send(encodeWsSync(WS_SYNC_STEP1, Y.encodeStateVector(s.ydoc)));
           } catch {
             recordViolation(ws, 422, "Invalid Yjs state vector", 1008);
           }
@@ -825,7 +897,7 @@ export function docService(d: Deps) {
     close(ws: ServerWebSocket<DocWsData>) {
       const { doc, session } = ws.data;
       const s = sessions.get(doc);
-      if (!s) return;
+      if (!s || s.discarded) return;
       const prev = s.editors.get(session);
       s.sockets.delete(ws);
       // Only remove editor state if this closing socket still owns the session; a stale half-open
@@ -947,7 +1019,7 @@ export function docService(d: Deps) {
       }
       if (!s) {
         ensureSessionCapacity();
-        s = { doc: m.doc, lineage: m.lineage, ydoc: new Y.Doc(), approx: 0, base: m.base, editors: new Map(), sockets: new Set(), knownSessions: new Set(), active: t, lastAuthCheck: t, dirty: false, dirtySince: 0, dirtySeq: 0, retryAttempts: 0, persistExhausted: false };
+        s = { doc: m.doc, lineage: m.lineage, ydoc: new Y.Doc(), approx: 0, base: m.base, editors: new Map(), sockets: new Set(), active: t, lastAuthCheck: t, dirty: false, dirtySince: 0, dirtySeq: 0, retryAttempts: 0, persistExhausted: false };
         apply(s, m.update!);
         sessions.set(m.doc, s);
         editor();
@@ -1024,16 +1096,31 @@ export function docService(d: Deps) {
 
   /** Practitioner ids who sent updates to the doc (for the draft's author[] and Provenance). */
   const contributorsOf = (doc: string) => [...(contributors.get(doc)?.set ?? [])];
-  /** The draft was deleted (discarded): reset contributors and drop idle session. */
+  /** The draft was deleted (discarded): invalidate the live room, close all sockets with 4009, and never flush. */
   const forget = (doc: string) => {
     contributors.delete(doc);
-    sweep();
     const s = sessions.get(doc);
-    if (s && !s.editors.size && !s.sockets.size) destroySession(doc, s);
+    if (!s) return;
+    s.discarded = true;
+    s.dirty = false;
+    s.dirtySince = 0;
+    if (s.saveTimer) { clearTimeout(s.saveTimer); s.saveTimer = undefined; }
+    sessions.delete(doc);
+    const sockets = [...s.sockets];
+    s.sockets.clear();
+    s.editors.clear();
+    for (const ws of sockets) {
+      try { ws.close(4009, "Draft discarded"); } catch {}
+    }
+    if (s.saving) {
+      void s.saving.finally(() => { try { s.ydoc.destroy(); } catch {} });
+    } else {
+      s.ydoc.destroy();
+    }
   };
 
   /**
-   * Apply a server-side markdown transform (e.g. $rename link/property rewrite) into an active
+   * Apply a server-side markdown transform (e.g. $rename or $tick) into an active
    * live co-editing Y.Doc via minimal 3-way diff, broadcast the Yjs update to all connected peers,
    * and schedule persistence so concurrent typing is preserved and never overwrites the transform.
    */
@@ -1043,22 +1130,46 @@ export function docService(d: Deps) {
     actor: DocPrincipal,
   ): boolean {
     const s = sessions.get(doc);
-    if (!s) return false;
-    if (readStructuredDoc(s.ydoc)) return false;
-    const body = s.ydoc.getText("markdown");
-    const before = body.toString();
-    const after = transform(before);
-    if (after === before) return false;
-    const edits = threeWay(before, before, after);
-    if (!edits.length) return false;
+    if (!s || s.discarded) return false;
     let update: Uint8Array | undefined;
-    s.ydoc.once("update", (u: Uint8Array) => { update = u; });
-    s.ydoc.transact(() => {
-      for (const e of edits) {
-        if (e.to > e.from) body.delete(e.from, e.to - e.from);
-        if (e.insert) body.insert(e.from, e.insert);
+    const structured = readStructuredDoc(s.ydoc);
+    if (structured) {
+      const fieldsMap = s.ydoc.getMap("fields");
+      const pendingFieldEdits: { ytext: Y.Text; edits: ReturnType<typeof threeWay> }[] = [];
+      for (const item of structured.data.qr.item ?? []) {
+        const raw = fieldsMap.get(item.linkId);
+        if (!(raw instanceof Y.Text)) continue;
+        const before = raw.toString();
+        const after = transform(before);
+        if (after === before) continue;
+        const edits = threeWay(before, before, after);
+        if (edits.length) pendingFieldEdits.push({ ytext: raw, edits });
       }
-    }, "server-transform");
+      if (!pendingFieldEdits.length) return false;
+      s.ydoc.once("update", (u: Uint8Array) => { update = u; });
+      s.ydoc.transact(() => {
+        for (const { ytext, edits } of pendingFieldEdits) {
+          for (const e of edits) {
+            if (e.to > e.from) ytext.delete(e.from, e.to - e.from);
+            if (e.insert) ytext.insert(e.from, e.insert);
+          }
+        }
+      }, "server-transform");
+    } else {
+      const body = s.ydoc.getText("markdown");
+      const before = body.toString();
+      const after = transform(before);
+      if (after === before) return false;
+      const edits = threeWay(before, before, after);
+      if (!edits.length) return false;
+      s.ydoc.once("update", (u: Uint8Array) => { update = u; });
+      s.ydoc.transact(() => {
+        for (const e of edits) {
+          if (e.to > e.from) body.delete(e.from, e.to - e.from);
+          if (e.insert) body.insert(e.from, e.insert);
+        }
+      }, "server-transform");
+    }
     if (update && update.length > 2) {
       s.approx += update.length;
       s.active = now();

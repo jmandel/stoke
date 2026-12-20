@@ -109,11 +109,13 @@ export interface KindDef {
 }
 const EQ = ["=", "!=", "in", "not in"], DATE = [">=", "<=", ">", "<", "="];
 const enc = (v: string) => encodeURIComponent(v).replace(/%2C/g, ",").replace(/%7C/g, "|").replace(/%2F/g, "/").replace(/%3A/g, ":");
+/** Escape FHIR search parameter special characters (\, $, |, ,) in literal values such as page/form titles. */
+const encLit = (v: string) => encodeURIComponent(v.replace(/[\\$|,]/g, "\\$&")).replace(/%2C/g, ",");
 const PREFIX: Record<string, string> = { ">=": "ge", "<=": "le", ">": "gt", "<": "lt", "=": "eq" };
 const isEq = (op: string) => op === "=" || op === "in";
 const dateParam = (name: string) => (op: string, v: string[]) => (PREFIX[op] ? `${name}=${PREFIX[op]}${relDate(v[0])}` : undefined);
 const eqParam = (name: string, map: (v: string) => string = (v) => v) => (op: string, v: string[]) => (isEq(op) ? `${name}=${v.map((x) => enc(map(x))).join(",")}` : undefined);
-const titleParam = (name: string) => (op: string, v: string[]) => (op === "~" ? `${name}:contains=${enc(v[0])}` : op === "=" ? `${name}:exact=${enc(v[0])}` : undefined);
+const titleParam = (name: string) => (op: string, v: string[]) => (op === "~" ? `${name}:contains=${encLit(v[0])}` : op === "=" ? `${name}:exact=${encLit(v[0])}` : undefined);
 
 /** The page-relative scopes, on every kind that lists pages or what is on them. */
 const PAGE_SCOPES: FieldDef[] = [
@@ -336,21 +338,21 @@ async function resolveValue(how: Resolver, v: string, ctx: ResolveCtx, io: IO): 
     case "bool": if (!/^(true|false)$/i.test(v)) throw new Error(`Use true or false (got “${v}”)`); return v.toLowerCase();
     case "page": {
       if (v === "this page") { if (!ctx.page?.id) throw new Error("“under this page” needs a page"); return ctx.page.id; }
-      const ps = (await fetchAll(io, `Composition?type=${enc(`${CS_WIKI}|wiki-page`)}&title:exact=${enc(v)}&status=final,amended&category:not=archived&_elements=id,subject&_count=20`, 20)).resources;
+      const ps = (await fetchAll(io, `Composition?type=${enc(`${CS_WIKI}|wiki-page`)}&title:exact=${encLit(v)}&status=final,amended&category:not=archived&_elements=id,subject&_count=20`, 20)).resources;
       if (!ps.length) throw new Error(`No page “${v}”`);
       return (ps.find((p) => p.subject?.reference === `Group/${ctx.page?.space}`) ?? ps[0]).id;
     }
     case "template": {
       const stored = storedTarget(ctx.page?.links ?? [], "names", v);
       if (stored?.startsWith("Composition/")) return stored.slice(12);
-      const ts = (await fetchAll(io, `Composition?type=${enc(`${CS_WIKI}|wiki-template`)}&title:exact=${enc(v)}&_elements=id,subject,extension&_count=20`, 20)).resources.filter((c) => !(c.extension || []).some((x: any) => x.url?.endsWith("/draft-of")));
+      const ts = (await fetchAll(io, `Composition?type=${enc(`${CS_WIKI}|wiki-template`)}&title:exact=${encLit(v)}&_elements=id,subject,extension&_count=20`, 20)).resources.filter((c) => !(c.extension || []).some((x: any) => x.url?.endsWith("/draft-of")));
       if (!ts.length) throw new Error(`No template “${v}”`);
       return (ts.find((t) => t.subject?.reference === `Group/${ctx.page?.space}`) ?? ts[0]).id;
     }
     case "form": {
       const stored = storedTarget(ctx.page?.links ?? [], "names", v);
       if (stored?.startsWith("Questionnaire/")) { const q = await io.get(stored); if (q?.url) return q.url; }
-      const qs = (await fetchAll(io, `Questionnaire?title:exact=${enc(v)}&_elements=id,url,useContext&_count=50`, 50)).resources;
+      const qs = (await fetchAll(io, `Questionnaire?title:exact=${encLit(v)}&_elements=id,url,useContext&_count=50`, 50)).resources;
       if (!qs.length) throw new Error(`No form “${v}”`);
       return (qs.find((q) => (q.useContext || []).some((u: any) => u.valueReference?.reference === `Group/${ctx.page?.space}`)) ?? qs[0]).url;
     }
@@ -675,6 +677,9 @@ async function fetchSources(kind: EmbedKind, root: Node | null, ctx: ResolveCtx,
   // Narrow the search with the top-level clauses that have a parameter (and a short list of values).
   const params: string[] = [];
   const tops = topClauses(root);
+  if (kind === "pages" && clausesOf(root).some((c) => c.field === "text" && !tops.includes(c))) {
+    throw new Error("`text ~` can only be used at the top level (with AND), not inside OR or NOT");
+  }
   const usable = (c: Clause) => { const n = (resolved.get(c) ?? c.values).length; return n > 0 && n <= 100; };
   const paired = def.pair && def.pair.fields.map((n) => tops.find((c) => c.field === n && isEq(c.op) && usable(c)));
   if (def.pair && paired?.every(Boolean)) params.push(def.pair.param(resolved.get(paired[0]!) ?? paired[0]!.values, resolved.get(paired[1]!) ?? paired[1]!.values));
@@ -840,7 +845,23 @@ function replaceClauses(n: Node | null, swap: Map<Clause, Node | null>): Node | 
 interface Counted { counts: number[]; search?: string; truncated: boolean }
 
 /** Rows per search when a count column is split (see countOne). */
-const COUNT_CHUNK = 8;
+const COUNT_CHUNK = 25;
+/** Max concurrent count-chunk searches per count column to prevent $render fan-out bursts. */
+const MAX_COUNT_CONCURRENCY = 4;
+
+export async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T, idx: number) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const idx = next++;
+      out[idx] = await fn(items[idx], idx);
+    }
+  });
+  await Promise.all(workers);
+  return out;
+}
+
 async function countOne(outer: EmbedKind, spec: CountSpec, rows: ((field?: string) => Ref[])[], ctx: ResolveCtx, io: IO): Promise<Counted> {
   const { kind, root, joins } = planCount(outer, spec);
   // Each row's values for each `row` clause, and all rows' values together.
@@ -869,8 +890,8 @@ async function countOne(outer: EmbedKind, spec: CountSpec, rows: ((field?: strin
   const chunks = joins.length === 1 && union[0].length > COUNT_CHUNK
     ? Array.from({ length: Math.ceil(union[0].length / COUNT_CHUNK) }, (_, c) => union[0].slice(c * COUNT_CHUNK, (c + 1) * COUNT_CHUNK))
     : undefined;
-  const parts = await Promise.all((chunks ?? [undefined]).map((chunk) =>
-    fetchSources(kind, root, ctx, io, { preset: new Map<Clause, string[]>(joins.map((j, i) => [j.clause, chunk ?? union[i]])), max: MAX_COUNTED, lean })));
+  const parts = await mapLimit(chunks ?? [undefined], MAX_COUNT_CONCURRENCY, (chunk) =>
+    fetchSources(kind, root, ctx, io, { preset: new Map<Clause, string[]>(joins.map((j, i) => [j.clause, chunk ?? union[i]])), max: MAX_COUNTED, lean }));
   const sources = parts.flatMap((p) => p.sources), resolved = parts[0].resolved, search = parts[0].search, more = parts.some((p) => p.more);
   let counts: number[];
   if (joins.every((j) => j.top && j.clause.op === "=")) {

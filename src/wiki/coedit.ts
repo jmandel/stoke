@@ -17,7 +17,7 @@ import { getPage } from "./api";
 import { discardDraft, fromText, getDraft, publishDraft, saveDraft } from "./draft";
 import { EXT_PAGE, compositionToPage, draftIdOf, markdownToSections, type Page } from "./model";
 import { applyEdits, threeWay, type Edit } from "./merge";
-import { activeSlots, holdSlot, recoveryCopies, type SavedCopy } from "./recovery";
+import { activeSlots, holdSlot, recoveryCopies, type SavedCopy, type SerializedFields } from "./recovery";
 import {
   dataOn, docHash, editorMarkdown as toText, structuredSurrounding, type StructuredData,
 } from "./structured";
@@ -103,6 +103,24 @@ export function structuredFieldsDiffer(a?: FieldSnapshot, b?: FieldSnapshot): bo
   return false;
 }
 
+export function fieldsToRecord(snap?: FieldSnapshot): SerializedFields | undefined {
+  if (!snap) return undefined;
+  const out: SerializedFields = {};
+  for (const [k, v] of snap) {
+    out[k] = { prose: v.prose, value: v.prose ? v.value : structuredClone(v.value) };
+  }
+  return out;
+}
+
+export function recordToFields(rec?: SerializedFields): FieldSnapshot | undefined {
+  if (!rec) return undefined;
+  const snap: FieldSnapshot = new Map();
+  for (const [k, v] of Object.entries(rec)) {
+    snap.set(k, { prose: Boolean(v.prose), value: v.prose ? String(v.value ?? "") : Array.isArray(v.value) ? structuredClone(v.value) : [] });
+  }
+  return snap;
+}
+
 /** 3-way merge unsaved local structured-field edits onto a freshly seeded server Y.Doc. */
 export function mergeStructuredFields(
   ydoc: Y.Doc,
@@ -132,11 +150,35 @@ export function mergeStructuredFields(
       }
       changed = true;
     } else {
-      const bJson = JSON.stringify(baseEntry?.value ?? []);
-      const sJson = JSON.stringify(serverEntry?.value ?? []);
-      const lJson = JSON.stringify(localEntry.value ?? []);
+      const baseArr = Array.isArray(baseEntry?.value) ? baseEntry.value : [];
+      const serverArr = Array.isArray(serverEntry?.value) ? serverEntry.value : [];
+      const localArr = Array.isArray(localEntry.value) ? localEntry.value : [];
+      const bJson = JSON.stringify(baseArr);
+      const sJson = JSON.stringify(serverArr);
+      const lJson = JSON.stringify(localArr);
       if (lJson !== bJson && lJson !== sJson) {
-        fieldsMap.set(linkId, structuredClone(localEntry.value));
+        // When both peers appended to a repeating field, preserve both additions instead of overwriting.
+        if (sJson !== bJson && (serverArr.length > 1 || localArr.length > 1)) {
+          const baseKeys = baseArr.map((x) => JSON.stringify(x));
+          const serverKeys = serverArr.map((x) => JSON.stringify(x));
+          const localKeys = localArr.map((x) => JSON.stringify(x));
+          const serverKeptBase = baseKeys.every((k) => serverKeys.includes(k));
+          const localKeptBase = baseKeys.every((k) => localKeys.includes(k));
+          if (serverKeptBase && localKeptBase) {
+            const merged = structuredClone(serverArr);
+            const seen = new Set(serverKeys);
+            for (let i = 0; i < localArr.length; i++) {
+              if (!seen.has(localKeys[i])) {
+                merged.push(structuredClone(localArr[i]));
+                seen.add(localKeys[i]);
+              }
+            }
+            fieldsMap.set(linkId, merged);
+            changed = true;
+            continue;
+          }
+        }
+        fieldsMap.set(linkId, structuredClone(localArr));
         changed = true;
       }
     }
@@ -191,6 +233,8 @@ export class CoSession {
   private reconnectAttempts = 0;
   private pending: Uint8Array[] = [];
   private flushTimer?: ReturnType<typeof setTimeout>;
+  private resyncTimer?: ReturnType<typeof setTimeout>;
+  private resyncAttempts = 0;
   private sendAwarenessTimer?: ReturnType<typeof setTimeout>;
   private joined = false;
   private serverLineage?: string;
@@ -204,6 +248,7 @@ export class CoSession {
   private localAt = 0;
   private saved!: { title: string; text: string };
   private savedFields?: FieldSnapshot;
+  private recentSnaps = new Map<string, { title: string; text: string; fields?: FieldSnapshot }>();
   private closed = false;
   private publishedHash = "";
   private normMemo = { key: "", hash: "" };
@@ -254,6 +299,7 @@ export class CoSession {
     this.makeDoc(seedDoc(from.title, initialText, this.lineage, structured, surrounding));
     this.saved = this.synced = { title: from.title, text: initialText };
     this.savedFields = snapshotStructuredFields(this.ydoc);
+    this.recordSnap(this.baseHash, from.title, initialText, this.savedFields);
 
     this.offs.push(watchObject(`Composition/${this.pageId}`));
     this.offs.push(onNotice((n) => {
@@ -295,10 +341,29 @@ export class CoSession {
     this.set({ ready: true });
   }
 
+  private recordSnap(hash: string, title: string, text: string, fields?: FieldSnapshot) {
+    if (!hash) return;
+    this.recentSnaps.delete(hash);
+    this.recentSnaps.set(hash, { title, text, fields });
+    if (this.recentSnaps.size > 40) {
+      const oldest = this.recentSnaps.keys().next().value;
+      if (oldest !== undefined) this.recentSnaps.delete(oldest);
+    }
+  }
+
+  private recordCurrentSnap() {
+    if (!this.ydoc) return;
+    const fields = snapshotStructuredFields(this.ydoc);
+    const title = this.title;
+    const text = fields ? "" : this.text.toString();
+    this.recordSnap(this.currentHash(), title, text, fields);
+  }
+
   private wsUrl(): string | undefined {
     if (typeof location === "undefined" || typeof WebSocket === "undefined") return undefined;
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
     const params = new URLSearchParams({ session: this.session });
+    if (this.serverLineage) params.set("lineage", this.serverLineage);
     try {
       const picked = typeof localStorage !== "undefined" ? localStorage.getItem("stoke.person") : null;
       if (picked) params.set("actingAs", picked);
@@ -309,6 +374,9 @@ export class CoSession {
   private closeSocket() {
     clearTimeout(this.reconnectTimer);
     this.reconnectTimer = undefined;
+    clearTimeout(this.resyncTimer);
+    this.resyncTimer = undefined;
+    this.resyncAttempts = 0;
     if (this.ws) {
       const sock = this.ws;
       this.ws = undefined;
@@ -344,6 +412,9 @@ export class CoSession {
           this.serverLineage = m.lineage;
           this.expectFreshState = !sameLineage;
           this.welcomeEditors = Math.max(1, m.editors);
+          clearTimeout(this.resyncTimer);
+          this.resyncTimer = undefined;
+          this.resyncAttempts = 0;
           if (m.base && m.base !== this.base.ref) {
             this.base = { ref: m.base };
           }
@@ -359,17 +430,30 @@ export class CoSession {
           this.base = { ref: m.base };
           this.baseHash = m.hash ?? this.currentHash();
           this.counts.checkpoints++;
+          clearTimeout(this.resyncTimer);
+          this.resyncTimer = undefined;
+          this.resyncAttempts = 0;
           const dirty = this.isDirty();
           if (!dirty) {
             this.saved = { title: this.title, text: this.text.toString() };
             this.savedFields = snapshotStructuredFields(this.ydoc);
+            this.recordSnap(this.baseHash, this.saved.title, this.saved.text, this.savedFields);
             this.clearCopy();
+          } else if (m.hash) {
+            const matched = this.recentSnaps.get(m.hash);
+            if (matched) {
+              this.saved = { title: matched.title, text: matched.text };
+              this.savedFields = matched.fields;
+            }
           }
           this.set({ saveError: undefined, dirty });
         } else if (m.type === "editors") {
           this.set({ editors: Math.max(1, m.editors) });
         } else if (m.type === "error") {
           this.set({ saveError: m.message });
+          if (m.status === 429 || m.status === 503 || m.status === 413) {
+            this.scheduleResync();
+          }
         }
         return;
       }
@@ -388,9 +472,10 @@ export class CoSession {
             const localTitle = hadDoc ? this.title : "";
             const localText = hadDoc ? this.text.toString() : "";
             const localFields = hadDoc ? snapshotStructuredFields(this.ydoc) : undefined;
-            const baseTitle = this.saved?.title ?? "";
-            const baseText = this.saved?.text ?? "";
-            const baseFields = this.savedFields;
+            const matchedBase = this.baseHash ? this.recentSnaps.get(this.baseHash) : undefined;
+            const baseTitle = matchedBase?.title ?? this.saved?.title ?? "";
+            const baseText = matchedBase?.text ?? this.saved?.text ?? "";
+            const baseFields = matchedBase ? matchedBase.fields : this.savedFields;
             const hasLocalEdits =
               hadDoc &&
               (this.pending.length > 0 ||
@@ -406,6 +491,7 @@ export class CoSession {
             this.saved = this.synced = { title: serverTitle, text: serverText };
             this.savedFields = serverFields;
             if (!this.baseHash) this.baseHash = this.currentHash();
+            this.recordSnap(this.baseHash, serverTitle, serverText, serverFields);
 
             if (hasLocalEdits) {
               let merged = false;
@@ -447,14 +533,27 @@ export class CoSession {
       }
     });
 
-    sock.addEventListener("close", () => {
+    sock.addEventListener("close", (ev) => {
       if (this.ws !== sock) return;
       this.ws = undefined;
       this.joined = false;
+      clearTimeout(this.resyncTimer);
+      this.resyncTimer = undefined;
+      this.resyncAttempts = 0;
+      if (ev.code === 4009) {
+        // Shared draft was discarded: reset lineage and local baselines so reconnect cleanly
+        // reseeds from the published page without merging back discarded edits.
+        this.serverLineage = undefined;
+        this.pending = [];
+        this.recentSnaps.clear();
+        this.saved = { title: this.title, text: this.text.toString() };
+        this.savedFields = snapshotStructuredFields(this.ydoc);
+        this.clearCopy();
+      }
       this.clearRemoteAwareness();
       this.set({ online: false, editors: 1 });
       if (!this.closed) {
-        const delay = Math.min(15_000, 500 * 2 ** this.reconnectAttempts++);
+        const delay = ev.code === 4009 ? 100 : Math.min(15_000, 500 * 2 ** this.reconnectAttempts++);
         this.reconnectTimer = setTimeout(() => this.connectSocket(), delay);
       }
     });
@@ -509,6 +608,7 @@ export class CoSession {
     if (this.closed) return;
     this.closed = true;
     clearTimeout(this.flushTimer);
+    clearTimeout(this.resyncTimer);
     clearTimeout(this.sendAwarenessTimer);
     clearInterval(this.tickTimer);
     clearTimeout(this.refreshTimer);
@@ -517,7 +617,7 @@ export class CoSession {
         this.localAt = 0;
         this.writeCopy(true, Date.now());
       }
-      if (this.ws?.readyState === WebSocket.OPEN && this.pending.length) {
+      if (this.joined && this.ws?.readyState === WebSocket.OPEN && this.pending.length) {
         try {
           this.ws.send(encodeWsSync(WS_SYNC_UPDATE, Y.mergeUpdates(this.pending)));
           this.pending = [];
@@ -541,11 +641,24 @@ export class CoSession {
     this.flushTimer = setTimeout(() => { this.flushTimer = undefined; this.flush(); }, BATCH_MS);
   }
 
+  private scheduleResync() {
+    if (this.closed || !this.joined || this.resyncTimer) return;
+    const delay = Math.min(10_000, 500 * 2 ** Math.min(5, this.resyncAttempts++));
+    this.resyncTimer = setTimeout(() => {
+      this.resyncTimer = undefined;
+      if (this.closed || !this.joined || this.ws?.readyState !== WebSocket.OPEN) return;
+      try {
+        this.ws.send(encodeWsSync(WS_SYNC_STEP1, Y.encodeStateVector(this.ydoc)));
+      } catch {}
+    }, delay);
+  }
+
   private flush() {
-    if (this.closed || !this.pending.length) return;
+    if (this.closed || !this.joined || !this.pending.length) return;
     if (this.ws?.readyState !== WebSocket.OPEN) return;
     const merged = Y.mergeUpdates(this.pending);
     this.pending = [];
+    this.recordCurrentSnap();
     try {
       this.ws.send(encodeWsSync(WS_SYNC_UPDATE, merged));
       this.synced = { title: this.title, text: this.text.toString() };
@@ -784,8 +897,32 @@ export class CoSession {
   }
 
   restoreVersion(prior: Page, expected: { title: string; markdown: string }) {
-    if (prior.id !== this.pageId || expected.title !== this.title || expected.markdown !== this.text.toString()) {
+    if (prior.id !== this.pageId || expected.title !== this.title || expected.markdown !== this.reviewMarkdown()) {
       throw new Error("The shared draft changed. Reopen the version before restoring.");
+    }
+    const currentStructured = readStructuredDoc(this.ydoc);
+    if (currentStructured) {
+      const priorData = dataOn(prior.raw);
+      if (!priorData) {
+        throw new Error("The selected version is not a structured page.");
+      }
+      const priorById = new Map<string, any>((priorData.qr.item ?? []).map((i: any) => [i.linkId, i]));
+      this.ydoc.transact(() => {
+        for (const item of currentStructured.data.qr.item ?? []) {
+          const oldItem = priorById.get(item.linkId);
+          const raw = this.fields.get(item.linkId);
+          if (raw instanceof Y.Text) {
+            const cur = raw.toString();
+            const next = oldItem?.answer?.[0]?.valueString ?? "";
+            const edits = threeWay(cur, cur, next);
+            applyToText(raw, edits);
+          } else {
+            this.fields.set(item.linkId, structuredClone(oldItem?.answer ?? []));
+          }
+        }
+        this.setTitle(prior.title);
+      });
+      return;
     }
     const edits = threeWay(expected.markdown, expected.markdown, toText(prior));
     this.ydoc.transact(() => {
@@ -799,9 +936,13 @@ export class CoSession {
     this.discarding = true;
     try {
       await this.savingP?.catch(() => {});
+      this.discarded = true;
+      this.pending = [];
       const d = await getDraft(this.pageId);
       if (d) await discardDraft(d);
-      this.discarded = true;
+    } catch (e) {
+      this.discarded = false;
+      throw e;
     } finally {
       this.discarding = false;
     }
@@ -815,7 +956,10 @@ export class CoSession {
     const active = await activeSlots(this.copyKey);
     if (this.closed) return;
     try {
-      const current = this.ydoc ? { title: this.title, text: this.text.toString() } : this.saved;
+      const currentFields = fieldsToRecord(this.ydoc ? snapshotStructuredFields(this.ydoc) : this.savedFields);
+      const current = this.ydoc
+        ? { title: this.title, text: this.text.toString(), ...(currentFields ? { fields: currentFields } : {}) }
+        : { ...this.saved, ...(currentFields ? { fields: currentFields } : {}) };
       this.copies = recoveryCopies(localStorage, this.copyPrefix, active, current);
       this.updateCopies();
     } catch {}
@@ -827,13 +971,18 @@ export class CoSession {
     if (!dirty) { if (this.localAt) this.clearCopy(); return; }
     if (this.state.storageFailed ? now - this.localAt < 2000 :
         now - this.localAt < 500 || this.lastChange < this.localAt) return;
-    this.saveCopy(this.title, this.text.toString(), now);
+    this.saveCopy(this.title, this.text.toString(), now, snapshotStructuredFields(this.ydoc));
   }
-  private saveCopy(title: string, text: string, now: number) {
+  private saveCopy(title: string, text: string, now: number, fields?: FieldSnapshot) {
     try {
+      const serFields = fieldsToRecord(fields);
+      const serBaseFields = fieldsToRecord(this.savedFields);
       localStorage.setItem(this.copyKey, JSON.stringify({
         text, title, baseText: this.base.text ?? this.saved.text,
-        baseTitle: this.base.title ?? this.saved.title, at: now,
+        baseTitle: this.base.title ?? this.saved.title,
+        ...(serFields ? { fields: serFields } : {}),
+        ...(serBaseFields ? { baseFields: serBaseFields } : {}),
+        at: now,
       }));
       this.localAt = now;
       if (this.state.storageFailed) this.set({ storageFailed: false });
@@ -848,9 +997,24 @@ export class CoSession {
   previewCopy(key = this.copies[0]?.key) {
     const c = this.copies.find((copy) => copy.key === key);
     if (!c) return;
-    const text = this.text.toString(), title = this.title;
+    const title = this.title;
+    const mergedTitle = c.title !== c.baseTitle ? c.title : title;
+    const currentFields = snapshotStructuredFields(this.ydoc);
+    if (c.fields && currentFields) {
+      const text = this.reviewMarkdown();
+      const clone = new Y.Doc();
+      try {
+        Y.applyUpdate(clone, Y.encodeStateAsUpdate(this.ydoc));
+        mergeStructuredFields(clone, recordToFields(c.baseFields), currentFields, recordToFields(c.fields)!);
+        const merged = readableStructuredDoc(clone) ?? text;
+        return { copy: c, text, title, edits: [] as Edit[], merged, mergedTitle, structured: true as const };
+      } finally {
+        clone.destroy();
+      }
+    }
+    const text = this.text.toString();
     const edits = c.text === text ? [] : threeWay(c.baseText, text, c.text);
-    return { copy: c, text, title, edits, merged: applyEdits(text, edits), mergedTitle: c.title !== c.baseTitle ? c.title : title };
+    return { copy: c, text, title, edits, merged: applyEdits(text, edits), mergedTitle, structured: false as const };
   }
   async resolveCopy(keep: boolean, preview: NonNullable<ReturnType<CoSession["previewCopy"]>>): Promise<"done" | "missing" | "changed" | "storage" | "active"> {
     return this.applyCopy(keep, preview);
@@ -858,21 +1022,35 @@ export class CoSession {
   private applyCopy(keep: boolean, preview: NonNullable<ReturnType<CoSession["previewCopy"]>>) {
     if (this.closed) return "missing";
     const { copy } = preview;
-    if (keep && (preview.title !== this.title || preview.text !== this.text.toString())) return "changed";
+    if (keep && (preview.title !== this.title || preview.text !== this.reviewMarkdown())) return "changed";
     try {
       const current = JSON.parse(localStorage.getItem(copy.key) ?? "null");
       if (!current || !this.copies.includes(copy) || current.at !== copy.at ||
-          current.title !== copy.title || current.text !== copy.text) {
+          current.title !== copy.title || current.text !== copy.text ||
+          JSON.stringify(current.fields ?? null) !== JSON.stringify(copy.fields ?? null)) {
         void this.readCopies();
         return "missing";
       }
       if (keep) {
-        if (hashText(preview.mergedTitle, preview.merged) !== this.baseHash &&
-            !this.saveCopy(preview.mergedTitle, preview.merged, Date.now())) return "storage";
-        this.ydoc.transact(() => {
-          applyToText(this.text, preview.edits);
-          if (preview.mergedTitle !== this.title) this.meta.set("title", preview.mergedTitle);
-        }, "merge");
+        if (preview.structured && copy.fields) {
+          const curFields = snapshotStructuredFields(this.ydoc);
+          if (curFields) {
+            this.ydoc.transact(() => {
+              mergeStructuredFields(this.ydoc, recordToFields(copy.baseFields), curFields, recordToFields(copy.fields)!);
+              if (preview.mergedTitle !== this.title) this.meta.set("title", preview.mergedTitle);
+            }, "merge");
+          }
+          if (this.isDirty() && !this.saveCopy(this.title, this.text.toString(), Date.now(), snapshotStructuredFields(this.ydoc))) {
+            return "storage";
+          }
+        } else {
+          if (hashText(preview.mergedTitle, preview.merged) !== this.baseHash &&
+              !this.saveCopy(preview.mergedTitle, preview.merged, Date.now())) return "storage";
+          this.ydoc.transact(() => {
+            applyToText(this.text, preview.edits);
+            if (preview.mergedTitle !== this.title) this.meta.set("title", preview.mergedTitle);
+          }, "merge");
+        }
       }
       localStorage.removeItem(copy.key);
     } catch { return "storage"; }

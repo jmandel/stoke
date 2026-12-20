@@ -186,10 +186,16 @@ function Control({
   const group = useId();
   function replace(next: Answer[], expected: string) {
     if (nativeMode) {
+      const currentVal = session.fields.get(f.linkId);
+      const currentRaw = JSON.stringify(Array.isArray(currentVal) ? currentVal : []);
+      if (currentRaw !== expected) {
+        keep(next);
+        return;
+      }
       const encoded = JSON.stringify(next);
       keep(undefined);
       acquired.current = encoded;
-      if (encoded === raw) return;
+      if (encoded === expected) return;
       session.ydoc.transact(() => {
         session.fields.set(f.linkId, structuredClone(next));
       });

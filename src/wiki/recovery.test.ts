@@ -56,3 +56,35 @@ test("consecutive already-saved backups are cleared without losing the next copy
   expect(store.length).toBe(2);
   expect(store.getItem(prefix + ":d")).toBeTruthy();
 });
+
+test("C5: structured-page offline copies with empty text are retained when fields differ and cleared when fields match", () => {
+  const baseFields = { summary: { prose: true, value: "Initial" }, tags: { prose: false, value: [{ valueString: "a" }] } };
+  const editedFields = { summary: { prose: true, value: "Offline edit" }, tags: { prose: false, value: [{ valueString: "a" }, { valueString: "b" }] } };
+  const store = local({
+    [prefix + ":edited"]: JSON.stringify({
+      title: "Structured",
+      text: "",
+      baseTitle: "Structured",
+      baseText: "",
+      fields: editedFields,
+      baseFields,
+      at: 10,
+    }),
+    [prefix + ":unchanged"]: JSON.stringify({
+      title: "Structured",
+      text: "",
+      baseTitle: "Structured",
+      baseText: "",
+      fields: baseFields,
+      baseFields,
+      at: 5,
+    }),
+  });
+  const entries = recoveryCopies(store, prefix, new Set(), { title: "Structured", text: "", fields: baseFields });
+  expect(entries).toHaveLength(1);
+  expect(entries[0].key).toBe(prefix + ":edited");
+  expect(entries[0].fields).toEqual(editedFields);
+  // The unchanged copy is cleaned up while the edited structured copy survives
+  expect(store.getItem(prefix + ":unchanged")).toBeNull();
+  expect(store.getItem(prefix + ":edited")).toBeTruthy();
+});

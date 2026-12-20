@@ -4,7 +4,7 @@
 import { CS_WIKI, compositionToPage } from "../wiki/model";
 import { EXT } from "../model";
 import { MAX_EMBEDS, MAX_TRANSCLUSIONS, pageLinksStored, sectionText, splitBlocks, storedTarget, type Embed, type Transclusion } from "./model";
-import { resolveEmbed, type IO, type ResolveCtx, type Result } from "./resolve";
+import { mapLimit, resolveEmbed, type IO, type ResolveCtx, type Result } from "./resolve";
 
 export interface Transcluded {
   ref: string;
@@ -63,7 +63,7 @@ export async function renderBlocks(md: string, pageRaw: any, ctx: ResolveCtx, io
   const embeds = blocks.flatMap((b) => (b.type === "embed" ? [b.embed] : []));
   const ts = blocks.flatMap((b) => (b.type === "transclude" ? [b.t] : []));
   const [results, transclusions] = await Promise.all([
-    Promise.all(embeds.slice(0, MAX_EMBEDS).map((e) => resolveEmbed(e, ctx, io))),
+    mapLimit(embeds.slice(0, MAX_EMBEDS), 3, (e) => resolveEmbed(e, ctx, io)),
     resolveTransclusions(ts, pageRaw, io),
   ]);
   return { embeds: results.map((result, k) => ({ embed: embeds[k], result })), transclusions, skipped: Math.max(0, embeds.length - MAX_EMBEDS) };

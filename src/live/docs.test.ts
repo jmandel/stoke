@@ -690,4 +690,361 @@ describe("native Bun WebSocket /ws/doc + server-side debounced persistence", () 
       srv.stop(true);
     }
   });
+
+  test("C1: reopening a page in the same tab without lineage ALWAYS receives WS_SYNC_STEP2; matching lineage skips it", async () => {
+    const { decodeWsFrame, WS_SYNC_STEP1, WS_SYNC_STEP2 } = await import("./doc");
+    const svc = docService({
+      publish: () => {},
+      facts: { cached: async () => ({ name: [{ text: "Alice" }] }) } as any,
+      mayWrite: async () => undefined,
+      seed: async () => ({ title: "Notes", markdown: "Hello", base: "Composition/p1/_history/1" }),
+    });
+    const srv = Bun.serve({
+      port: 0,
+      fetch(req, server) {
+        return svc.ws.upgrade(req, server, { practitioner: "alice", method: "picked" });
+      },
+      websocket: svc.ws.handlers,
+    });
+    try {
+      const baseUrl = `ws://127.0.0.1:${srv.port}/ws/doc/${encodeURIComponent(DOC)}?session=same-tab-sess`;
+      const collectHandshake = (url: string) =>
+        new Promise<{ lineage: string; syncTags: number[]; ws: WebSocket }>((resolve, reject) => {
+          const syncTags: number[] = [];
+          let lineage = "";
+          const ws = new WebSocket(url);
+          ws.binaryType = "arraybuffer";
+          ws.onmessage = (ev) => {
+            const f = decodeWsFrame(ev.data as ArrayBuffer);
+            if (f?.kind === "meta" && f.meta.type === "welcome") lineage = f.meta.lineage;
+            if (f?.kind === "sync") {
+              syncTags.push(f.subtag);
+              if (f.subtag === WS_SYNC_STEP1) resolve({ lineage, syncTags, ws });
+            }
+          };
+          ws.onerror = reject;
+        });
+
+      const first = await collectHandshake(baseUrl);
+      expect(first.syncTags).toContain(WS_SYNC_STEP2);
+      first.ws.close();
+      await new Promise((r) => setTimeout(r, 20));
+
+      // Fresh CoSession in the same tab (same session, NO lineage) MUST receive WS_SYNC_STEP2!
+      const reopen = await collectHandshake(baseUrl);
+      expect(reopen.lineage).toBe(first.lineage);
+      expect(reopen.syncTags).toContain(WS_SYNC_STEP2);
+      reopen.ws.close();
+      await new Promise((r) => setTimeout(r, 20));
+
+      // Same CoSession reconnecting WITH matching lineage skips WS_SYNC_STEP2!
+      const reconnect = await collectHandshake(`${baseUrl}&lineage=${encodeURIComponent(first.lineage)}`);
+      expect(reconnect.syncTags).not.toContain(WS_SYNC_STEP2);
+      expect(reconnect.syncTags).toContain(WS_SYNC_STEP1);
+      reconnect.ws.close();
+    } finally {
+      svc.stop();
+      srv.stop(true);
+    }
+  });
+
+  test("C2: idle room re-seeds when stored base advances, and flushPersist folds mergedMarkdown back into live Y.Doc", async () => {
+    const { decodeWsFrame, encodeWsSync, WS_SYNC_STEP2, WS_SYNC_UPDATE } = await import("./doc");
+    let seedVersion = 1;
+    let seedText = "v1";
+    const svc = docService({
+      publish: () => {},
+      facts: { cached: async () => ({ name: [{ text: "Alice" }] }) } as any,
+      mayWrite: async () => undefined,
+      seed: async () => ({ title: "Notes", markdown: seedText, base: `Composition/p1-draft/_history/${seedVersion}` }),
+      persist: async (_doc, snap) => ({
+        base: "Composition/p1-draft/_history/3",
+        hash: "h3",
+        mergedMarkdown: snap.markdown.replace("- [ ] task", "- [x] task"),
+      }),
+      saveIdleMs: 20,
+    });
+    const srv = Bun.serve({
+      port: 0,
+      fetch(req, server) {
+        return svc.ws.upgrade(req, server, { practitioner: "alice", method: "picked" });
+      },
+      websocket: svc.ws.handlers,
+    });
+    try {
+      const openDoc = () =>
+        new Promise<{ ws: WebSocket; ydoc: Y.Doc }>((resolve, reject) => {
+          const ydoc = new Y.Doc();
+          const ws = new WebSocket(`ws://127.0.0.1:${srv.port}/ws/doc/${encodeURIComponent(DOC)}`);
+          ws.binaryType = "arraybuffer";
+          ws.onmessage = (ev) => {
+            const f = decodeWsFrame(ev.data as ArrayBuffer);
+            if (f?.kind === "sync" && (f.subtag === WS_SYNC_STEP2 || f.subtag === WS_SYNC_UPDATE)) {
+              Y.applyUpdate(ydoc, f.payload, "remote");
+              if (f.subtag === WS_SYNC_STEP2) resolve({ ws, ydoc });
+            }
+          };
+          ws.onerror = reject;
+        });
+
+      const a = await openDoc();
+      expect(a.ydoc.getText("markdown").toString()).toBe("v1");
+      a.ws.close();
+      await new Promise((r) => setTimeout(r, 20));
+
+      // External edit updates draft while room is idle (< 90s)
+      seedVersion = 2;
+      seedText = "- [ ] task\nhello";
+      const b = await openDoc();
+      expect(b.ydoc.getText("markdown").toString()).toBe("- [ ] task\nhello");
+
+      // Typing triggers persist which merges an external tick back into the live room
+      let upd!: Uint8Array;
+      b.ydoc.once("update", (u) => { upd = u; });
+      b.ydoc.getText("markdown").insert(b.ydoc.getText("markdown").length, " world");
+      b.ws.send(encodeWsSync(WS_SYNC_UPDATE, upd));
+      await new Promise((r) => setTimeout(r, 60));
+      expect(b.ydoc.getText("markdown").toString()).toBe("- [x] task\nhello world");
+      b.ws.close();
+      a.ydoc.destroy();
+      b.ydoc.destroy();
+    } finally {
+      svc.stop();
+      srv.stop(true);
+    }
+  });
+
+  test("C3: forget() invalidates active dirty room, closes sockets with 4009, and never flushes discarded edits", async () => {
+    const { decodeWsFrame, encodeWsSync, WS_SYNC_STEP2, WS_SYNC_UPDATE } = await import("./doc");
+    let persistCalls = 0;
+    const svc = docService({
+      publish: () => {},
+      facts: { cached: async () => ({ name: [{ text: "Alice" }] }) } as any,
+      mayWrite: async () => undefined,
+      seed: async () => ({ title: "Notes", markdown: "Published", base: "Composition/p1/_history/1" }),
+      persist: async () => {
+        persistCalls++;
+        return { base: "Composition/p1-draft/_history/2", hash: "h2" };
+      },
+      saveIdleMs: 50,
+    });
+    const srv = Bun.serve({
+      port: 0,
+      fetch(req, server) {
+        return svc.ws.upgrade(req, server, { practitioner: "alice", method: "picked" });
+      },
+      websocket: svc.ws.handlers,
+    });
+    try {
+      const ydoc = new Y.Doc();
+      let closeCode = 0;
+      const ws = await new Promise<WebSocket>((resolve, reject) => {
+        const s = new WebSocket(`ws://127.0.0.1:${srv.port}/ws/doc/${encodeURIComponent(DOC)}`);
+        s.binaryType = "arraybuffer";
+        s.onmessage = (ev) => {
+          const f = decodeWsFrame(ev.data as ArrayBuffer);
+          if (f?.kind === "sync" && f.subtag === WS_SYNC_STEP2) {
+            Y.applyUpdate(ydoc, f.payload, "remote");
+            resolve(s);
+          }
+        };
+        s.onclose = (ev) => { closeCode = ev.code; };
+        s.onerror = reject;
+      });
+      let upd!: Uint8Array;
+      ydoc.once("update", (u) => { upd = u; });
+      ydoc.getText("markdown").insert(9, " DIRTY");
+      ws.send(encodeWsSync(WS_SYNC_UPDATE, upd));
+      await new Promise((r) => setTimeout(r, 15));
+      expect(svc.session(DOC)?.dirty).toBe(true);
+
+      // Discard while socket is connected and room is dirty
+      svc.forget(DOC);
+      await new Promise((r) => setTimeout(r, 80));
+      expect(closeCode).toBe(4009);
+      expect(svc.session(DOC)).toBeUndefined();
+      expect(persistCalls).toBe(0);
+      ydoc.destroy();
+    } finally {
+      svc.stop();
+      srv.stop(true);
+    }
+  });
+
+  test("H1: edit arriving during a slow save is persisted after the slow save completes (not stranded)", async () => {
+    const { decodeWsFrame, encodeWsSync, WS_SYNC_STEP2, WS_SYNC_UPDATE } = await import("./doc");
+    const saved: string[] = [];
+    let releaseFirst!: () => void;
+    const svc = docService({
+      publish: () => {},
+      facts: { cached: async () => ({ name: [{ text: "Alice" }] }) } as any,
+      mayWrite: async () => undefined,
+      seed: async () => ({ title: "Notes", markdown: "A", base: "Composition/p1/_history/1" }),
+      persist: async (_doc, snap) => {
+        if (saved.length === 0) {
+          await new Promise<void>((r) => { releaseFirst = r; });
+        }
+        saved.push(snap.markdown);
+        return { base: `Composition/p1-draft/_history/${saved.length + 1}`, hash: `h${saved.length}` };
+      },
+      saveIdleMs: 15,
+      saveMaxMs: 30,
+    });
+    const srv = Bun.serve({
+      port: 0,
+      fetch(req, server) {
+        return svc.ws.upgrade(req, server, { practitioner: "alice", method: "picked" });
+      },
+      websocket: svc.ws.handlers,
+    });
+    try {
+      const ydoc = new Y.Doc();
+      const ws = await new Promise<WebSocket>((resolve, reject) => {
+        const s = new WebSocket(`ws://127.0.0.1:${srv.port}/ws/doc/${encodeURIComponent(DOC)}`);
+        s.binaryType = "arraybuffer";
+        s.onmessage = (ev) => {
+          const f = decodeWsFrame(ev.data as ArrayBuffer);
+          if (f?.kind === "sync" && f.subtag === WS_SYNC_STEP2) {
+            Y.applyUpdate(ydoc, f.payload, "remote");
+            resolve(s);
+          }
+        };
+        s.onerror = reject;
+      });
+      const sendEdit = (ins: string) => {
+        let upd!: Uint8Array;
+        ydoc.once("update", (u) => { upd = u; });
+        ydoc.getText("markdown").insert(ydoc.getText("markdown").length, ins);
+        ws.send(encodeWsSync(WS_SYNC_UPDATE, upd));
+      };
+      sendEdit("1");
+      for (let i = 0; i < 40 && !releaseFirst; i++) await new Promise((r) => setTimeout(r, 10));
+      expect(releaseFirst).toBeDefined();
+
+      // Second edit arrives mid-save AND its debounce timer fires while save #1 is still in flight
+      sendEdit("2");
+      await new Promise((r) => setTimeout(r, 50));
+      releaseFirst();
+
+      for (let i = 0; i < 40 && saved.length < 2; i++) await new Promise((r) => setTimeout(r, 15));
+      expect(saved).toEqual(["A1", "A12"]);
+      expect(svc.session(DOC)?.dirty).toBe(false);
+      ws.close();
+      ydoc.destroy();
+    } finally {
+      svc.stop();
+      srv.stop(true);
+    }
+  });
+
+  test("H2: transient persist failures keep retrying past 3 attempts without setting persistExhausted", async () => {
+    const { decodeWsFrame, encodeWsSync, WS_SYNC_STEP2, WS_SYNC_UPDATE } = await import("./doc");
+    let attempts = 0;
+    const saved: string[] = [];
+    const svc = docService({
+      publish: () => {},
+      facts: { cached: async () => ({ name: [{ text: "Alice" }] }) } as any,
+      mayWrite: async () => undefined,
+      seed: async () => ({ title: "Notes", markdown: "Start", base: "Composition/p1/_history/1" }),
+      persist: async (_doc, snap) => {
+        attempts++;
+        if (attempts <= 5) throw Object.assign(new Error("DB unavailable"), { status: 503 });
+        saved.push(snap.markdown);
+        return { base: "Composition/p1-draft/_history/2", hash: "h2" };
+      },
+      saveIdleMs: 10,
+      retryBaseMs: 10,
+      retryMaxMs: 20,
+    });
+    const srv = Bun.serve({
+      port: 0,
+      fetch(req, server) {
+        return svc.ws.upgrade(req, server, { practitioner: "alice", method: "picked" });
+      },
+      websocket: svc.ws.handlers,
+    });
+    try {
+      const ydoc = new Y.Doc();
+      const ws = await new Promise<WebSocket>((resolve, reject) => {
+        const s = new WebSocket(`ws://127.0.0.1:${srv.port}/ws/doc/${encodeURIComponent(DOC)}`);
+        s.binaryType = "arraybuffer";
+        s.onmessage = (ev) => {
+          const f = decodeWsFrame(ev.data as ArrayBuffer);
+          if (f?.kind === "sync" && f.subtag === WS_SYNC_STEP2) {
+            Y.applyUpdate(ydoc, f.payload, "remote");
+            resolve(s);
+          }
+        };
+        s.onerror = reject;
+      });
+      let upd!: Uint8Array;
+      ydoc.once("update", (u) => { upd = u; });
+      ydoc.getText("markdown").insert(5, " persisted");
+      ws.send(encodeWsSync(WS_SYNC_UPDATE, upd));
+      for (let i = 0; i < 60 && saved.length === 0; i++) await new Promise((r) => setTimeout(r, 15));
+      expect(attempts).toBe(6);
+      expect(saved).toEqual(["Start persisted"]);
+      expect(svc.session(DOC)?.persistExhausted).toBe(false);
+      ws.close();
+      ydoc.destroy();
+    } finally {
+      svc.stop();
+      srv.stop(true);
+    }
+  });
+
+  test("H10: WS_SYNC_STEP1 triggers bidirectional sync (server replies STEP2 + STEP1) so refused updates resync", async () => {
+    const { decodeWsFrame, encodeWsSync, WS_SYNC_STEP1, WS_SYNC_STEP2 } = await import("./doc");
+    const svc = docService({
+      publish: () => {},
+      facts: { cached: async () => ({ name: [{ text: "Alice" }] }) } as any,
+      mayWrite: async () => undefined,
+      seed: async () => ({ title: "Notes", markdown: "Base", base: "Composition/p1/_history/1" }),
+    });
+    const srv = Bun.serve({
+      port: 0,
+      fetch(req, server) {
+        return svc.ws.upgrade(req, server, { practitioner: "alice", method: "picked" });
+      },
+      websocket: svc.ws.handlers,
+    });
+    try {
+      const ydoc = new Y.Doc();
+      const replies: number[] = [];
+      let ready = false;
+      const ws = await new Promise<WebSocket>((resolve, reject) => {
+        const s = new WebSocket(`ws://127.0.0.1:${srv.port}/ws/doc/${encodeURIComponent(DOC)}`);
+        s.binaryType = "arraybuffer";
+        s.onmessage = (ev) => {
+          const f = decodeWsFrame(ev.data as ArrayBuffer);
+          if (!f || f.kind !== "sync") return;
+          if (!ready) {
+            if (f.subtag === WS_SYNC_STEP2) Y.applyUpdate(ydoc, f.payload, "remote");
+            if (f.subtag === WS_SYNC_STEP1) { ready = true; resolve(s); }
+            return;
+          }
+          replies.push(f.subtag);
+          if (f.subtag === WS_SYNC_STEP1) {
+            const diff = Y.encodeStateAsUpdate(ydoc, f.payload);
+            if (diff.length > 2) s.send(encodeWsSync(WS_SYNC_STEP2, diff));
+          }
+        };
+        s.onerror = reject;
+      });
+      // Simulate an update that was refused (applied locally on client, never reached server)
+      ydoc.getText("markdown").insert(4, " RETRIED");
+      ws.send(encodeWsSync(WS_SYNC_STEP1, Y.encodeStateVector(ydoc)));
+      for (let i = 0; i < 30 && svc.session(DOC)?.text !== "Base RETRIED"; i++) {
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      expect(replies).toContain(WS_SYNC_STEP2);
+      expect(replies).toContain(WS_SYNC_STEP1);
+      expect(svc.session(DOC)?.text).toBe("Base RETRIED");
+      ws.close();
+      ydoc.destroy();
+    } finally {
+      svc.stop();
+      srv.stop(true);
+    }
+  });
 });

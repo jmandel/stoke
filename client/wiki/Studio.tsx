@@ -252,7 +252,7 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
         if (!isPageResource(raw) || raw.status === "preliminary" || raw.id !== s.page.id)
           throw Error("Unavailable version");
         const prior = compositionToPage(raw);
-        setOld(formSave(prior) ? restoreAnswers(prior, base) : prior);
+        setOld(formSave(prior) && !hasStructuredDoc(s.ydoc) ? restoreAnswers(prior, base) : prior);
       })
       .catch((e) => {
         if (!c.signal.aborted) notify(e.message, "error");
@@ -390,7 +390,7 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
             <footer>
               <button className="button quiet" onClick={() => {
                 if (!navigator.clipboard) return recoveryFail("Clipboard access is unavailable in this browser.");
-                navigator.clipboard.writeText(recovery.copy.text).then(
+                navigator.clipboard.writeText(recovery.copy.text || recovery.merged).then(
                   ()=>notify("Local Markdown copied"),
                   ()=>recoveryFail("Allow clipboard access to copy the local text."),
                 );
