@@ -72,7 +72,9 @@ export function reconcileCalculated(q: Questionnaire, before: FillState, context
 
 export function tryCalculation(previous: FillState, calculate: () => FillState) {
   try {
-    return { state: calculate(), calculationError: "" };
+    const next = calculate();
+    if (next.calculationError) return { state: previous, calculationError: next.calculationError.message };
+    return { state: next, calculationError: "" };
   } catch (error) {
     if (!(error instanceof ExprError)) throw error;
     return { state: previous, calculationError: error.message };
