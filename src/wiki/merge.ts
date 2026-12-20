@@ -22,15 +22,25 @@ function alphabet() {
   };
 }
 
-/** Cut after some 1 in 7 characters, chosen by the two characters there, so equal passages are cut alike. */
+/** Cut at phase-independent local hash peaks (or uniform runs of 24), so equal passages — even periodic ones — cut alike. */
 function chunks(text: string): string[] {
   const out: string[] = [];
-  let from = 0, at = 0, before = 0;
+  let from = 0, at = 0, prev = 0, run = 0, runFrom = 0;
+  let h0 = 0, h1 = 0, h2 = 0, h3 = 0, cut = 0, p1 = 0, p2 = 0;
   for (const c of text) {
     const code = c.codePointAt(0)!;
+    const h = Math.imul((prev * 31 + code) ^ 0x9e3779b1, 0x85ebca6b) >>> 0;
+    if (code === prev) run++; else { run = 1; runFrom = at; }
     at += c.length;
-    if ((before * 31 + code) % 7 === 0) { out.push(text.slice(from, at)); from = at; }
-    before = code;
+    if (run >= 24) {
+      if (runFrom > from) { out.push(text.slice(from, runFrom)); from = runFrom; }
+      out.push(text.slice(from, at)); from = at; run = 0; runFrom = at;
+    } else if (p2 > from && h2 >= h0 && h2 > h1 && h2 > h3 && h2 >= h) {
+      out.push(text.slice(from, p2)); from = p2;
+    }
+    h0 = h1; h1 = h2; h2 = h3; h3 = h;
+    p2 = p1; p1 = cut; cut = at;
+    prev = code;
   }
   return from < at ? [...out, text.slice(from)] : out;
 }
@@ -209,7 +219,7 @@ export function mergeCopies(base: string, a: string, b: string): string {
     j = n + 1;
   }
   parts.push(...textDiff(y.slice(i), z.slice(j), work));
-  let out = "", last = "", side = 0;
+  let out = "", last = "", side = 0, gap = false;
   i = j = 0;
   for (const [op, s] of parts) {
     for (let k = 0; k < s.length; k++) {
@@ -217,10 +227,11 @@ export function mergeCopies(base: string, a: string, b: string): string {
       if (p < 0 || (op === diff.DELETE ? inB : inA).at[p] >= 0) {
         const word = token(s[k]);
         // Words that only the merge brought together stay separate words.
-        if (LETTER.test(last) && LETTER.test(word)) out += " ";
+        if ((gap || side * op < 0) && LETTER.test(last) && LETTER.test(word)) out += " ";
         out += last = word;
         side = op;
-      }
+        gap = false;
+      } else gap = true;
     }
     if (op !== diff.INSERT) i += s.length;
     if (op !== diff.DELETE) j += s.length;

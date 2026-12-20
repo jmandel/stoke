@@ -711,16 +711,27 @@ describe("wikiOps Cycle 2 regressions", () => {
     expect((await ops.docSeed("Composition/m1-draft"))?.repeats).toEqual({ notes: false, tags: true, status: false });
   });
 
-  test("C7-03: $tick preserves id/extensions on prose answers", async () => {
+  test("C7-03: $tick and $rename preserve id/extensions on edited and untouched prose answers", async () => {
     const { ops, put, resources } = makeStore();
-    put(form);
-    const data = answers({ notes: "- [ ] Item A" });
-    data.qr.item[0].answer[0] = { id: "ans-1", valueString: "- [ ] Item A", extension: [{ url: "https://example.org/x", valueString: "keep" }] };
+    put({
+      ...form,
+      item: [...form.item, { linkId: "other", text: "Other", type: "text" }],
+    });
+    put({ ...textPage("Target"), id: "p1", title: "New Title" });
+    const data = answers({ notes: "- [ ] Item A\nSee [[Old Title]]" });
+    data.qr.item[0].answer[0] = { id: "ans-1", valueString: "- [ ] Item A\nSee [[Old Title]]", extension: [{ url: "https://example.org/x", valueString: "keep" }] };
+    data.qr.item.push({ linkId: "other", text: "Other", answer: [{ id: "ans-2", valueString: "Untouched prose", extension: [{ url: "https://example.org/y", valueString: "stay" }] }] });
     const page = structuredPage(data);
     page.extension.push(action("Item A"));
+    page.relatesTo = [{ code: "appends", targetReference: { reference: "Composition/p1" } }];
     put(page);
     await ops.tickItem("m1", tick("item-1"), actor);
-    const saved = dataOn(resources.get("Composition/m1"))!.qr.item[0].answer[0];
-    expect(saved).toEqual({ id: "ans-1", valueString: "- [x] Item A", extension: [{ url: "https://example.org/x", valueString: "keep" }] });
+    const afterTick = dataOn(resources.get("Composition/m1"))!.qr.item;
+    expect(afterTick[0].answer[0]).toEqual({ id: "ans-1", valueString: "- [x] Item A\nSee [[Old Title]]", extension: [{ url: "https://example.org/x", valueString: "keep" }] });
+    expect(afterTick[3].answer[0]).toEqual({ id: "ans-2", valueString: "Untouched prose", extension: [{ url: "https://example.org/y", valueString: "stay" }] });
+    await ops.renamePages("p1", { resourceType: "Parameters", parameter: [{ name: "title", valueString: "Old Title" }] }, actor);
+    const afterRename = dataOn(resources.get("Composition/m1"))!.qr.item;
+    expect(afterRename[0].answer[0]).toEqual({ id: "ans-1", valueString: "- [x] Item A\nSee [[New Title]]", extension: [{ url: "https://example.org/x", valueString: "keep" }] });
+    expect(afterRename[3].answer[0]).toEqual({ id: "ans-2", valueString: "Untouched prose", extension: [{ url: "https://example.org/y", valueString: "stay" }] });
   });
 });

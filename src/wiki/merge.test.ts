@@ -425,19 +425,31 @@ test("C6 M-1: merging 60,000 answers does not block", () => {
   expect(merged).toEqual([y, x, ...rest, { valueString: "room" }, { valueString: "saved" }]);
 });
 
-test("C7-01 & C7-02: repetitive long single lines and accented/combining/ZWJ words merge cleanly", () => {
-  for (const n of [240, 1000]) {
-    const parts = Array.from({ length: n }, (_, i) => `sec-${i % 10}-payload-abcdefghij`);
-    const base = parts.join(" | ");
-    const aParts = [...parts]; aParts[5] = "EDIT_A";
-    const bParts = [...parts]; bParts[n - 5] = "EDIT_B";
-    const want = [...parts]; want[5] = "EDIT_A"; want[n - 5] = "EDIT_B";
-    expect(merge3(base, aParts.join(" | "), bParts.join(" | "))).toBe(want.join(" | "));
-    expect(mergeCopies(base, aParts.join(" | "), bParts.join(" | "))).toBe(want.join(" | "));
+test("C7-01 & C7-02: repetitive long single lines, contiguous runs, and Unicode/CJK words merge cleanly", () => {
+  const sep = " distinct middle passage ";
+  for (const n of [240, 1000, 3000, 6000]) {
+    const text = (marks: string) => [...marks].map((m) => Array.from({ length: n }, (_, i) => m + (i % 10)).join(" ")).join(sep);
+    const want = text("dfe");
+    for (const merge of [merge3, mergeCopies]) {
+      expect(merge(text("abc"), text("dbe"), text("afc"))).toBe(want);
+      expect(merge(text("abc"), text("afc"), text("dbe"))).toBe(want);
+    }
+  }
+  const rep = (ch: string) => ch.repeat(1000);
+  const base = rep("a") + sep + rep("b") + sep + rep("c");
+  const outer = rep("d") + sep + rep("b") + sep + rep("e");
+  const mid = rep("a") + sep + rep("f") + sep + rep("c");
+  const wantR = rep("d") + sep + rep("f") + sep + rep("e");
+  for (const merge of [merge3, mergeCopies]) {
+    expect(merge(base, outer, mid)).toBe(wantR);
+    expect(merge(base, mid, outer)).toBe(wantR);
   }
   expect(mergeCopies("Plan ", "Plan café", "Plan côté")).toBe("Plan café côté");
   expect(mergeCopies("Plan ", "Plan été", "Plan école")).toBe("Plan été école");
   expect(mergeCopies("Plan ", "Plan e\u0301", "Plan beta")).toBe("Plan e\u0301 beta");
+  expect(mergeCopies("你好世界 red blue", "你好世界 green blue", "你好世界 red gold")).toBe("你好世界 green gold");
+  expect(mergeCopies("東京タワー red blue", "東京タワー green blue", "東京タワー red gold")).toBe("東京タワー green gold");
+  expect(mergeCopies("สวัสดีครับ red blue", "สวัสดีครับ green blue", "สวัสดีครับ red gold")).toBe("สวัสดีครับ green gold");
   const zwj = mergeCopies("Plan ", "Plan 👩‍💻", "Plan 👩‍🔬");
   expect(zwj.isWellFormed()).toBe(true);
   expect(zwj).toContain("👩‍💻");
