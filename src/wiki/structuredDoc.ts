@@ -2,6 +2,7 @@
 // Separated from src/wiki/structured.ts so pure structured-page helpers (used by
 // src/wiki/model.ts and the cold client shell) never pull yjs (~70 kB) into index.html.
 import * as Y from "yjs";
+import { applyEdits, mergeAnswers, threeWay, type Edit } from "./merge";
 import { markdownToSections, type Section } from "./model";
 import {
   makeStructuredItem,
@@ -13,21 +14,28 @@ import {
   type StructuredField,
 } from "./structured";
 
+/** A field as the Y.Doc describes it. `repeats` is the form's, when the seeder could read the form. */
+export type FieldSpec = StructuredField & { repeats?: boolean };
+/** A structured page's content at one version: its answers and the Markdown around the form. */
+export interface StructuredSnapshot { data: StructuredData; before: string; after: string }
+
 /** Populate a Y.Doc with native Y.Map("fields") + nested Y.Text entries for a structured page. */
 export function seedStructuredDoc(
   ydoc: Y.Doc,
   data: StructuredData,
   surrounding: { before?: string; after?: string } = {},
+  repeats: Record<string, boolean> = {},
 ): void {
   ydoc.transact(() => {
     const meta = ydoc.getMap("structured");
     const fieldsMap = ydoc.getMap("fields");
-    const fieldSpecs: StructuredField[] = [];
+    const fieldSpecs: FieldSpec[] = [];
     for (const i of data.qr.item ?? []) {
-      const f: StructuredField = {
+      const f: FieldSpec = {
         linkId: i.linkId,
         text: i.text ?? i.linkId,
         prose: Boolean(i.extension?.some((e: any) => e.url === richFieldUrl)),
+        ...(typeof repeats[i.linkId] === "boolean" ? { repeats: repeats[i.linkId] } : {}),
       };
       fieldSpecs.push(f);
       if (f.prose) {
@@ -47,6 +55,49 @@ export function seedStructuredDoc(
     meta.set("after", surrounding.after ?? "");
     meta.set("fieldSpecs", fieldSpecs);
   });
+}
+
+/** Apply threeWay's edits to a Y.Text (call inside a transaction). */
+export function applyToText(t: Y.Text, edits: Edit[]) {
+  for (const e of edits) {
+    if (e.to > e.from) t.delete(e.from, e.to - e.from);
+    if (e.insert) t.insert(e.from, e.insert);
+  }
+}
+
+/** Whether each field repeats, where the seeder knew. */
+export function fieldRepeats(ydoc: Y.Doc): Map<string, boolean | undefined> {
+  const specs = ydoc.getMap("structured").get("fieldSpecs");
+  return new Map((Array.isArray(specs) ? (specs as FieldSpec[]) : []).map((f) => [f?.linkId, f?.repeats]));
+}
+
+/**
+ * Merge what `theirs` changed relative to `base` into a live structured doc: prose, typed answers
+ * and the Markdown before and after the form. The doc's own value wins a scalar conflict.
+ */
+export function mergeIntoStructuredDoc(ydoc: Y.Doc, base: StructuredSnapshot, theirs: StructuredSnapshot, origin: string): void {
+  const answers = (d: StructuredData) => new Map<string, any[]>((d.qr.item ?? []).map((i: any) => [i.linkId, i.answer ?? []]));
+  const was = answers(base.data), next = answers(theirs.data);
+  const repeats = fieldRepeats(ydoc);
+  const fieldsMap = ydoc.getMap("fields");
+  const meta = ydoc.getMap("structured");
+  ydoc.transact(() => {
+    for (const side of ["before", "after"] as const) {
+      const cur = typeof meta.get(side) === "string" ? (meta.get(side) as string) : "";
+      const merged = applyEdits(cur, threeWay(base[side], cur, theirs[side]));
+      if (merged !== cur) meta.set(side, merged);
+    }
+    for (const [linkId, answer] of next) {
+      const raw = fieldsMap.get(linkId);
+      const prior = was.get(linkId) ?? [];
+      if (raw instanceof Y.Text) {
+        applyToText(raw, threeWay(prior[0]?.valueString ?? "", raw.toString(), answer[0]?.valueString ?? ""));
+      } else if (Array.isArray(raw)) {
+        const merged = mergeAnswers(prior, answer, raw, repeats.get(linkId));
+        if (JSON.stringify(merged) !== JSON.stringify(raw)) fieldsMap.set(linkId, merged);
+      }
+    }
+  }, origin);
 }
 
 export function hasStructuredDoc(ydoc: Y.Doc): boolean {

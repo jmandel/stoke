@@ -9,7 +9,9 @@ export interface Edit { from: number; to: number; insert: string }
  * A 3-way merge as edits to `ours`: what `theirs` changed relative to `base`, moved onto `ours`
  * (which may have changed `base` too). Text both deleted stays deleted; text `ours` inserted
  * inside a range `theirs` deleted is kept; where both inserted at the same place, ours comes
- * first. Identical changes to the same range are shared. The edits are sorted for applying from the end (see applyEdits).
+ * first. Only identical changes to the same range are shared: one insert containing the other says
+ * nothing about common authorship, so callers that know a closer ancestor must pass it as `base`.
+ * The edits are sorted for applying from the end (see applyEdits).
  */
 export function threeWay(base: string, ours: string, theirs: string): Edit[] {
   if (theirs === base) return [];
@@ -29,15 +31,10 @@ export function threeWay(base: string, ours: string, theirs: string): Edit[] {
   // Both copies may already contain a broadcast change newer than the
   // durable checkpoint. Replaying it would duplicate text and whole rows.
   const local = new Map(changesIn(oursDiff).map(edit => [edit.from, edit]));
-  const localRight = new Map<number, string>();
   const changes = changesIn(diff(base, theirs));
   const insertions = new Set<string>();
   for (const edit of local.values()) {
-    if (edit.from === edit.to) {
-      insertions.add(insertionKey(base, edit));
-      const r = normRight(base, edit);
-      localRight.set(r.from, r.insert);
-    }
+    if (edit.from === edit.to) insertions.add(insertionKey(base, edit));
   }
   // Onto ours: delete the characters of each changed range that ours still has, insert at its start.
   const out: (Edit & { k: number })[] = [];
@@ -45,17 +42,6 @@ export function threeWay(base: string, ours: string, theirs: string): Edit[] {
     const existing = local.get(c.from);
     if (existing && existing.to === c.to && existing.insert === c.insert) return;
     if (c.from === c.to && insertions.has(insertionKey(base,c))) return;
-    if (c.from === c.to) {
-      const rc = normRight(base, c);
-      const re = localRight.get(rc.from);
-      if (re !== undefined) {
-        if (re.startsWith(rc.insert) || re.endsWith(rc.insert)) return;
-        if (rc.insert.startsWith(re)) {
-          out.push({ from: gap[rc.from], to: gap[rc.from], insert: rc.insert.slice(re.length), k });
-          return;
-        }
-      }
-    }
     let run: Edit | undefined;
     for (let i = c.from; i < c.to; i++) {
       if (at[i] < 0) { run = undefined; continue; }
@@ -82,16 +68,6 @@ function insertionKey(base:string, edit:Edit) {
   return pos + ":" + s.slice(start) + s.slice(0,start);
 }
 
-function normRight(base: string, edit: Edit): { from: number; insert: string } {
-  let pos = edit.from;
-  let s = edit.insert;
-  while (pos < base.length && s.length > 0 && base[pos] === s[0]) {
-    pos++;
-    s = s.slice(1) + s[0];
-  }
-  return { from: pos, insert: s };
-}
-
 function changesIn(parts: ReturnType<typeof diff>): Edit[] {
   const changes: Edit[] = [];
   let pos = 0;
@@ -116,6 +92,43 @@ export function applyEdits(text: string, edits: Edit[]): string {
 
 /** Merge `theirs` into `ours` (both changed from `base`): the merged text. */
 export const merge3 = (base: string, ours: string, theirs: string) => applyEdits(ours, threeWay(base, ours, theirs));
+
+/**
+ * 3-way merge of one typed field's answers (a FHIR answer[]), shared by the browser, the live room
+ * and server persistence. A repeating field keeps both sides' additions and removals, `first`'s
+ * order first; in a scalar field that both changed, `second` wins.
+ *
+ * `repeats` comes from the form. Without it, several answers on any side, or two first answers to
+ * an empty field, are taken as repeating (a boolean never is).
+ */
+export function mergeAnswers(base: any[], first: any[], second: any[], repeats?: boolean): any[] {
+  const keys = (xs: any[]) => xs.map((x) => JSON.stringify(x));
+  const b = keys(base), f = keys(first), s = keys(second);
+  const same = (x: string[], y: string[]) => x.length === y.length && x.every((k, i) => k === y[i]);
+  const scalar = (xs: any[]) => structuredClone(repeats === false ? xs.slice(-1) : xs);
+  if (same(s, b) || same(s, f)) return scalar(first);
+  if (same(f, b)) return scalar(second);
+  const many = repeats ?? (
+    Math.max(b.length, f.length, s.length) > 1 ||
+    (!b.length && ![...first, ...second].some((x) => typeof x?.valueBoolean === "boolean"))
+  );
+  if (!many) return scalar(second);
+  const count = (xs: string[], k: string) => xs.reduce((n, x) => n + (x === k ? 1 : 0), 0);
+  const left = new Map<string, number>();
+  for (const k of new Set([...f, ...s])) {
+    const n = count(b, k), df = count(f, k) - n, ds = count(s, k) - n;
+    // The same addition (or removal) on both sides is one change; opposite ones add up.
+    left.set(k, n + (df >= 0 && ds >= 0 ? Math.max(df, ds) : df <= 0 && ds <= 0 ? Math.min(df, ds) : df + ds));
+  }
+  const out: any[] = [];
+  const add = (xs: any[], ks: string[]) => ks.forEach((k, i) => {
+    const n = left.get(k)!;
+    if (n > 0) { left.set(k, n - 1); out.push(structuredClone(xs[i])); }
+  });
+  add(first, f);
+  add(second, s);
+  return out;
+}
 
 /** Who saves: the editor with the lowest session id (every editor computes the same answer). */
 export function leaderOf(sessions: Iterable<string>): string | undefined {

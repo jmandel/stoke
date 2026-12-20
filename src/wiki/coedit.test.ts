@@ -1,10 +1,10 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as Y from "yjs";
-import { encodeWsMeta, encodeWsSync, WS_SYNC_STEP1, WS_SYNC_STEP2 } from "../live/doc";
-import { CoSession, seedDoc } from "./coedit";
+import { decodeWsFrame, encodeWsMeta, encodeWsSync, WS_SYNC_STEP1, WS_SYNC_STEP2, WS_SYNC_UPDATE } from "../live/doc";
+import { CoSession, seedDoc, snapshotStructuredFields } from "./coedit";
 import { compositionToPage, pageComposition } from "./model";
 import { applyData, docHash, richFieldUrl, structuredToSections, type StructuredData } from "./structured";
-import { readableStructuredDoc } from "./structuredDoc";
+import { readableStructuredDoc, seedStructuredDoc } from "./structuredDoc";
 
 function makeStructuredPage(id: string, title: string, summary: string, tags: string[], versionId = "1") {
   const data: StructuredData = {
@@ -145,5 +145,210 @@ describe("CoSession R3 regressions (C4, H3)", () => {
     expect((s.fields.get("summary") as Y.Text).toString()).toBe("Original notes");
     expect(s.fields.get("tags")).toEqual([{ valueString: "alpha" }]);
     s.ydoc.destroy();
+  });
+});
+
+describe("CoSession Cycle 2 regressions", () => {
+  const real = { WebSocket: globalThis.WebSocket, location: (globalThis as any).location, fetch: globalThis.fetch };
+  let sockets: FakeSocket[] = [];
+  let sessions: any[] = [];
+  class FakeSocket {
+    static OPEN = 1;
+    readyState = 1;
+    binaryType = "arraybuffer";
+    sent: Uint8Array[] = [];
+    private on = new Map<string, ((e: any) => void)[]>();
+    constructor(readonly url: string) { sockets.push(this); }
+    send(b: Uint8Array) { this.sent.push(b); }
+    close() { this.readyState = 3; }
+    addEventListener(ev: string, fn: (e: any) => void) { this.on.set(ev, [...(this.on.get(ev) ?? []), fn]); }
+    emit(ev: string, e: any = {}) { for (const fn of this.on.get(ev) ?? []) fn(e); }
+    receive(...frames: Uint8Array[]) { for (const f of frames) this.emit("message", { data: new Uint8Array(f) }); }
+    drop() { this.readyState = 3; this.emit("close", { code: 1006 }); }
+    /** The sync frames sent so far, by subtag; clears them. */
+    sync() { const f = this.sent.map((b) => decodeWsFrame(b)).flatMap((x) => (x?.kind === "sync" ? [x] : [])); this.sent = []; return f; }
+  }
+  beforeEach(() => {
+    sockets = []; sessions = [];
+    (globalThis as any).location = { protocol: "http:", host: "127.0.0.1:1" };
+    (globalThis as any).WebSocket = FakeSocket;
+  });
+  afterEach(() => {
+    for (const s of sessions) {
+      s.closed = true;
+      clearTimeout(s.flushTimer); clearTimeout(s.resyncTimer); clearTimeout(s.reconnectTimer); clearTimeout(s.sendAwarenessTimer);
+      s.awareness.destroy(); s.ydoc.destroy();
+    }
+    globalThis.WebSocket = real.WebSocket;
+    (globalThis as any).location = real.location;
+    globalThis.fetch = real.fetch;
+  });
+  /** A session as start() leaves it: its own copy of the saved page, not yet connected. */
+  const session = (text: string, structured?: StructuredData) => {
+    const s = new CoSession("p1", { id: "alice", name: "Alice" }) as any;
+    sessions.push(s);
+    s.page = { id: "p1", title: "Notes", status: "final", sections: [], raw: {} };
+    s.base = { ref: "Composition/p1/_history/1", title: "Notes", text };
+    s.makeDoc(seedDoc("Notes", text, s.lineage, structured));
+    s.baseHash = s.currentHash();
+    s.saved = s.synced = { title: "Notes", text };
+    s.savedFields = snapshotStructuredFields(s.ydoc);
+    s.recordCurrentSnap();
+    return s;
+  };
+  const room = (text: string, structured?: StructuredData) => {
+    const ydoc = new Y.Doc();
+    ydoc.getMap("meta").set("title", "Notes");
+    if (structured) seedStructuredDoc(ydoc, structured);
+    else ydoc.getText("markdown").insert(0, text);
+    return ydoc;
+  };
+  const welcome = (lineage: string, text: string, v = 1) =>
+    encodeWsMeta({ type: "welcome", lineage, base: `Composition/p1/_history/${v}`, hash: docHash("Notes", text, null), editors: 1 });
+  const step2 = (d: Y.Doc) => encodeWsSync(WS_SYNC_STEP2, Y.encodeStateAsUpdate(d));
+  const step1 = (d: Y.Doc) => encodeWsSync(WS_SYNC_STEP1, Y.encodeStateVector(d));
+  const join = (s: any, text: string) => {
+    const server = room(text);
+    s.connectSocket();
+    const ws = sockets.at(-1)!;
+    ws.receive(welcome("lin-server", text), step2(server), step1(server));
+    ws.sync();
+    return { server, ws };
+  };
+
+  test("H2: a connection lost between welcome and STEP2 doesn't claim the lineage, and duplicates nothing", () => {
+    const text = "Body line\n";
+    const s = session(text);
+    const own = s.lineage;
+    const server = room(text);
+    s.connectSocket();
+    sockets[0].receive(welcome("lin-server", text, 5));
+    sockets[0].drop();
+    expect(s.serverLineage).toBeUndefined();
+    expect([s.lineage, s.base.ref]).toEqual([own, "Composition/p1/_history/1"]);
+
+    s.text.insert(s.text.length, "Offline\n");
+    s.connectSocket();
+    const ws = sockets[1];
+    const claimed = new URL(ws.url).searchParams.get("lineage");
+    expect(claimed).toBeNull();
+    // The server's side of wsHandlers.open: the state unless the lineage was claimed, then its vector.
+    ws.receive(welcome("lin-server", text, 5), ...(claimed === "lin-server" ? [] : [step2(server)]), step1(server));
+    for (const f of ws.sync()) if (f.subtag !== WS_SYNC_STEP1) Y.applyUpdate(server, f.payload);
+    expect(s.text.toString()).toBe("Body line\nOffline\n");
+    expect(server.getText("markdown").toString()).toBe("Body line\nOffline\n");
+    expect([s.serverLineage, s.lineage, s.base.ref]).toEqual(["lin-server", "lin-server", "Composition/p1/_history/5"]);
+
+    ws.drop();
+    s.connectSocket();
+    expect(new URL(sockets[2].url).searchParams.get("lineage")).toBe("lin-server");
+  });
+
+  test("a restarted server that already has a peer's copy of our text gets only what it lacks", () => {
+    const s = session("");
+    const { server, ws } = join(s, "");
+    // Two people's text, never saved: "hello there" arrives, then we add to it.
+    server.getText("markdown").insert(0, "hello there");
+    ws.receive(encodeWsSync(WS_SYNC_UPDATE, Y.encodeStateAsUpdate(server)));
+    s.publishedHash = ""; s.tick();
+    s.text.insert(6, "brave ");
+    ws.drop();
+    s.connectSocket();
+    const restarted = room("hello there"); // the peer reconnected first
+    sockets.at(-1)!.receive(welcome("lin-new", ""), step2(restarted), step1(restarted));
+    expect(s.text.toString()).toBe("hello brave there");
+  });
+
+  test("M1: someone else's checkpoint doesn't cancel the retry of a refused update", async () => {
+    const s = session("Base");
+    const { server, ws } = join(s, "Base");
+    s.text.insert(4, " refused");
+    s.flush();
+    expect(ws.sync().map((f) => f.subtag)).toEqual([WS_SYNC_UPDATE]);
+    ws.receive(encodeWsMeta({ type: "error", status: 429, message: "Rate limit exceeded" }));
+    ws.receive(encodeWsMeta({ type: "checkpoint", base: "Composition/p1-draft/_history/2", hash: docHash("Notes", "Base", null) }));
+    expect(s.state.dirty).toBe(true);
+    await Bun.sleep(600);
+    expect(ws.sync().map((f) => f.subtag)).toEqual([WS_SYNC_STEP1]);
+    ws.receive(step1(server));
+    for (const f of ws.sync()) Y.applyUpdate(server, f.payload);
+    expect(server.getText("markdown").toString()).toBe("Base refused");
+    // A save of exactly our text is the evidence that ends it.
+    ws.receive(encodeWsMeta({ type: "error", status: 429, message: "Rate limit exceeded" }));
+    ws.receive(encodeWsMeta({ type: "checkpoint", base: "Composition/p1-draft/_history/3", hash: docHash("Notes", "Base refused", null) }));
+    expect(s.resyncTimer).toBeUndefined();
+  });
+
+  test("M2: a failed discard keeps unsent typing and sends it; nothing is sent while discarding", async () => {
+    const s = session("Base");
+    const { ws } = join(s, "Base");
+    let answer!: (r: Response) => void;
+    (globalThis as any).fetch = () => new Promise<Response>((r) => { answer = r; });
+    s.text.insert(4, " unsent");
+    const discarding = s.discard().then(() => "done", () => "failed");
+    for (let i = 0; i < 50 && !answer; i++) await Bun.sleep(2);
+    s.flush();
+    expect(ws.sync()).toEqual([]);
+    answer(Response.json({ resourceType: "OperationOutcome", issue: [{ diagnostics: "Unavailable" }] }, { status: 422 }));
+    expect(await discarding).toBe("failed");
+    await Bun.sleep(80);
+    const sent = ws.sync();
+    expect(sent.map((f) => f.subtag).sort()).toEqual([WS_SYNC_STEP1, WS_SYNC_UPDATE]);
+    const server = room("");
+    Y.applyUpdate(s.ydoc, Y.encodeStateAsUpdate(server));
+    expect(s.discarded).toBe(false);
+  });
+
+  const formData = (version: string, items: any[]): StructuredData => ({
+    form: "wg-minutes",
+    qr: { resourceType: "QuestionnaireResponse", id: "page-answers", status: "completed", questionnaire: `http://example.org/Questionnaire/wg-minutes|${version}`, item: items },
+  });
+  const pageWith = (data: StructuredData) =>
+    compositionToPage(applyData({ ...pageComposition({ space: "g-1", title: "Old", sections: structuredToSections(data) }), id: "p1", meta: { versionId: "1" } }, data));
+  const item = (linkId: string, ...answer: any[]) => ({ linkId, text: linkId, ...(answer.length ? { answer } : {}) });
+
+  test("M4: restoring a version from before a field existed keeps that field's answer, as previewed", () => {
+    const s = session("", formData("2", [item("tags", { valueString: "now" }), item("cleared", { valueString: "x" }), item("added", { valueString: "keep me" })]));
+    const old = pageWith(formData("1", [item("tags", { valueString: "then" }), item("cleared")]));
+    const preview = s.previewRestore(old);
+    s.restoreVersion(old, { title: s.title, markdown: s.reviewMarkdown() });
+    expect(s.fields.get("tags")).toEqual([{ valueString: "then" }]);
+    expect(s.fields.get("cleared")).toEqual([]);
+    expect(s.fields.get("added")).toEqual([{ valueString: "keep me" }]);
+    expect(preview).toEqual({ title: s.title, markdown: s.reviewMarkdown() });
+  });
+
+  test("M4: a restore that would lose an answer is refused and changes nothing", () => {
+    const s = session("", formData("2", [item("tags", { valueString: "now" })]));
+    const before = s.currentHash();
+    const refuse = (data: StructuredData, why: RegExp) => {
+      expect(() => s.restoreVersion(pageWith(data), { title: s.title, markdown: s.reviewMarkdown() })).toThrow(why);
+      expect(s.currentHash()).toBe(before);
+    };
+    refuse(formData("1", [item("tags", { valueInteger: 4 })]), /no longer fits/);
+    refuse(formData("1", [item("tags", { valueString: "then" }), item("removed", { valueString: "x" })]), /“removed” no longer fits/);
+    refuse({ ...formData("2", [item("tags")]), form: "other" }, /same form/);
+    // The same form version always fits, whichever kind of answer an open choice holds.
+    s.restoreVersion(pageWith(formData("2", [item("tags", { valueCoding: { code: "c" } })])), { title: s.title, markdown: s.reviewMarkdown() });
+    expect(s.fields.get("tags")).toEqual([{ valueCoding: { code: "c" } }]);
+  });
+
+  test("H5: a checkpoint that lost a race merges the other save of a structured draft instead of undoing it", async () => {
+    const data = (tags: string) => formData("1", [item("tags", { valueString: tags }), item("other")]);
+    const saved = (d: StructuredData, v: string, before: string) =>
+      ({ ...applyData({ ...pageComposition({ space: "g-1", title: "Notes", sections: structuredToSections(d, before) }), id: "p1" }, d), meta: { versionId: v } });
+    const s = session("", data("a"));
+    const was = compositionToPage(saved(data("a"), "1", "- [ ] box\n\n"));
+    s.base = { ref: "Composition/p1/_history/1", page: was, title: "Notes", text: "" };
+    s.ydoc.getMap("structured").set("before", "- [ ] box\n\n");
+    s.fields.set("other", [{ valueString: "typed" }]);
+    const now = saved(data("b"), "2", "- [x] box\n\n");
+    (globalThis as any).fetch = async (url: any) =>
+      Response.json(String(url?.url ?? url).includes("_id=") ? { resourceType: "Bundle", type: "searchset", entry: [] } : now);
+    await s.refresh();
+    expect(s.ydoc.getMap("structured").get("before")).toBe("- [x] box\n\n");
+    expect(s.fields.get("tags")).toEqual([{ valueString: "b" }]);
+    expect(s.fields.get("other")).toEqual([{ valueString: "typed" }]);
+    expect(s.isDirty()).toBe(true);
   });
 });

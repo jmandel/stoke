@@ -24,7 +24,7 @@ import {
 import { SESSION_RE } from "../presence";
 import { threeWay } from "../../wiki/merge";
 import { docHash, type StructuredData } from "../../wiki/structured";
-import { readStructuredDoc, seedStructuredDoc } from "../../wiki/structuredDoc";
+import { applyToText, mergeIntoStructuredDoc, readStructuredDoc, seedStructuredDoc } from "../../wiki/structuredDoc";
 import type { Actor, MessageEvent } from "./bus";
 import type { factsBuilder } from "./facts";
 
@@ -40,10 +40,10 @@ export const DEFAULT_SAVE_IDLE_MS = 2_000;
 export const DEFAULT_SAVE_MAX_MS = 4_000;
 export const DEFAULT_RETRY_BASE_MS = 1_000;
 export const DEFAULT_RETRY_MAX_MS = 30_000;
-export const MAX_PERSIST_RETRIES = 3;
 export const MAX_ROOMS_PER_USER = 20;
 export const MAX_WS_VIOLATIONS = 5;
 export const WS_MAX_PAYLOAD_BYTES = DOC_MAX_BYTES + 4096;
+const MAX_SEED_RETRIES = 4;
 const REPLAY_AWARENESS_MS = 12_000;
 const AUTH_REVERIFY_MS = 60_000;
 const NON_RETRYABLE_STATUSES = new Set([401, 403, 404, 422]);
@@ -68,6 +68,8 @@ export type DocSeed = (doc: string) => Promise<{
   structured?: StructuredData | null;
   before?: string;
   after?: string;
+  /** Whether each typed field of the form repeats, by linkId. */
+  repeats?: Record<string, boolean>;
   base: string;
 } | undefined>;
 
@@ -87,6 +89,8 @@ export type DocPersist = (doc: string, snap: {
   mergedTitle?: string;
   mergedMarkdown?: string;
   mergedStructured?: StructuredData;
+  mergedBefore?: string;
+  mergedAfter?: string;
 } | undefined>;
 
 interface Editor { who: string; expires: number; seen: number; awareness?: Uint8Array; clientId?: number; clock?: number; ws?: ServerWebSocket<DocWsData> }
@@ -130,11 +134,19 @@ interface Deps {
   saveMaxMs?: number;
   retryBaseMs?: number;
   retryMaxMs?: number;
-  maxPersistRetries?: number;
   maxRoomsPerUser?: number;
   maxDocs?: number;
   maxWsViolations?: number;
   now?: () => number;
+}
+
+/** Run a change on a doc and return the one Yjs update it made (undefined: it changed nothing). */
+function captureUpdate(ydoc: Y.Doc, change: () => void, origin: string): Uint8Array | undefined {
+  let update: Uint8Array | undefined;
+  const on = (u: Uint8Array) => { update = u; };
+  ydoc.on("update", on);
+  try { ydoc.transact(change, origin); } finally { ydoc.off("update", on); }
+  return update;
 }
 
 const randomLineage = () => `l${randomUUID().replace(/-/g, "").slice(0, 24)}`;
@@ -145,13 +157,12 @@ export function docService(d: Deps) {
   const saveMaxMs = d.saveMaxMs ?? DEFAULT_SAVE_MAX_MS;
   const retryBaseMs = d.retryBaseMs ?? DEFAULT_RETRY_BASE_MS;
   const retryMaxMs = d.retryMaxMs ?? DEFAULT_RETRY_MAX_MS;
-  const maxPersistRetries = d.maxPersistRetries ?? MAX_PERSIST_RETRIES;
   const maxRoomsPerUser = d.maxRoomsPerUser ?? MAX_ROOMS_PER_USER;
   const maxDocs = d.maxDocs ?? MAX_DOCS;
   const maxWsViolations = d.maxWsViolations ?? MAX_WS_VIOLATIONS;
   const sessions = new Map<string, Session>();
   const pendingUpgrades = new Map<string, Set<string>>();
-  const seeding = new Map<string, Promise<Session>>();
+  const seeding = new Map<string, { task: Promise<Session>; stale: boolean }>();
   const contributors = new Map<string, { set: Set<string>; at: number }>();
   const allowed = new Map<string, number>();
   const buckets = new Map<string, { tokens: number; at: number }>();
@@ -506,42 +517,22 @@ export function docService(d: Deps) {
         if (res) {
           // If persistence 3-way merged external draft changes (e.g. $tick or agent write),
           // fold them into the live room so connected peers stay in sync and don't revert them.
-          if (res.mergedTitle !== undefined || res.mergedMarkdown !== undefined || res.mergedStructured !== undefined) {
-            let update: Uint8Array | undefined;
-            s.ydoc.once("update", (u: Uint8Array) => { update = u; });
-            s.ydoc.transact(() => {
+          const structuredMerge = structuredRead && (res.mergedStructured || res.mergedBefore !== undefined || res.mergedAfter !== undefined);
+          if (res.mergedTitle !== undefined || res.mergedMarkdown !== undefined || structuredMerge) {
+            const update = captureUpdate(s.ydoc, () => {
               if (res.mergedTitle !== undefined && s.ydoc.getMap("meta").get("title") === title) {
                 s.ydoc.getMap("meta").set("title", res.mergedTitle);
               }
               if (res.mergedMarkdown !== undefined && !structuredRead) {
                 const body = s.ydoc.getText("markdown");
-                const edits = threeWay(markdown, body.toString(), res.mergedMarkdown);
-                for (const e of edits) {
-                  if (e.to > e.from) body.delete(e.from, e.to - e.from);
-                  if (e.insert) body.insert(e.from, e.insert);
-                }
+                applyToText(body, threeWay(markdown, body.toString(), res.mergedMarkdown));
               }
-              if (res.mergedStructured && structuredRead) {
-                const fieldsMap = s.ydoc.getMap("fields");
-                const snapById = new Map<string, any>((structuredRead.data.qr.item ?? []).map((i: any) => [i.linkId, i]));
-                for (const item of res.mergedStructured.qr.item ?? []) {
-                  const raw = fieldsMap.get(item.linkId);
-                  if (raw instanceof Y.Text) {
-                    const snapText = snapById.get(item.linkId)?.answer?.[0]?.valueString ?? "";
-                    const nextText = item.answer?.[0]?.valueString ?? "";
-                    const edits = threeWay(snapText, raw.toString(), nextText);
-                    for (const e of edits) {
-                      if (e.to > e.from) raw.delete(e.from, e.to - e.from);
-                      if (e.insert) raw.insert(e.from, e.insert);
-                    }
-                  } else {
-                    const snapAns = snapById.get(item.linkId)?.answer ?? [];
-                    const nextAns = item.answer ?? [];
-                    if (JSON.stringify(raw ?? []) === JSON.stringify(snapAns) && JSON.stringify(nextAns) !== JSON.stringify(snapAns)) {
-                      fieldsMap.set(item.linkId, structuredClone(nextAns));
-                    }
-                  }
-                }
+              if (structuredMerge) {
+                mergeIntoStructuredDoc(s.ydoc, structuredRead, {
+                  data: res.mergedStructured ?? structuredRead.data,
+                  before: res.mergedBefore ?? structuredRead.before,
+                  after: res.mergedAfter ?? structuredRead.after,
+                }, "server-merge");
               }
             }, "server-merge");
             if (update && update.length > 2) {
@@ -642,10 +633,19 @@ export function docService(d: Deps) {
     const existingIdle = existing && existing.sockets.size === 0 && existing.editors.size === 0 && !existing.dirty && !existing.saving;
     if (existing && (!existingIdle || !d.seed)) return existing;
     const inflight = seeding.get(doc);
-    if (inflight) return inflight;
+    if (inflight) return inflight.task;
     if (!existing) ensureSessionCapacity();
-    const task = (async () => {
-      const seeded = d.seed ? await d.seed(doc) : undefined;
+    // forget() marks a pending seed stale: what it read may be the discarded draft, so read again.
+    const entry = { stale: false } as { task: Promise<Session>; stale: boolean };
+    entry.task = (async () => {
+      let seeded: Awaited<ReturnType<DocSeed>>;
+      for (let tries = 0; ; tries++) {
+        entry.stale = false;
+        seeded = d.seed ? await d.seed(doc) : undefined;
+        if (stopping) throw new DocError(503, "The server is restarting; try again shortly", "transient");
+        if (!entry.stale) break;
+        if (tries >= MAX_SEED_RETRIES) throw new DocError(503, "The draft keeps being discarded; try again shortly", "transient");
+      }
       const current = sessions.get(doc);
       if (current) {
         const stillIdle = current.sockets.size === 0 && current.editors.size === 0 && !current.dirty && !current.saving;
@@ -664,7 +664,7 @@ export function docService(d: Deps) {
           if (!seeded.structured && seeded.markdown) ydoc.getText("markdown").insert(0, seeded.markdown);
         });
         if (seeded.structured) {
-          seedStructuredDoc(ydoc, seeded.structured, { before: seeded.before, after: seeded.after });
+          seedStructuredDoc(ydoc, seeded.structured, { before: seeded.before, after: seeded.after }, seeded.repeats);
         }
         base = seeded.base;
         hash = docHash(seeded.title, seeded.structured ? "" : seeded.markdown, readStructuredDoc(ydoc));
@@ -689,11 +689,11 @@ export function docService(d: Deps) {
       sessions.set(doc, s);
       return s;
     })();
-    seeding.set(doc, task);
+    seeding.set(doc, entry);
     try {
-      return await task;
+      return await entry.task;
     } finally {
-      if (seeding.get(doc) === task) seeding.delete(doc);
+      if (seeding.get(doc) === entry) seeding.delete(doc);
     }
   }
 
@@ -1099,6 +1099,8 @@ export function docService(d: Deps) {
   /** The draft was deleted (discarded): invalidate the live room, close all sockets with 4009, and never flush. */
   const forget = (doc: string) => {
     contributors.delete(doc);
+    const pendingSeed = seeding.get(doc);
+    if (pendingSeed) pendingSeed.stale = true;
     const s = sessions.get(doc);
     if (!s) return;
     s.discarded = true;
@@ -1131,45 +1133,29 @@ export function docService(d: Deps) {
   ): boolean {
     const s = sessions.get(doc);
     if (!s || s.discarded) return false;
-    let update: Uint8Array | undefined;
     const structured = readStructuredDoc(s.ydoc);
+    const edits: (() => void)[] = [];
+    const editText = (text: Y.Text) => {
+      const before = text.toString();
+      const after = transform(before);
+      if (after !== before) edits.push(() => applyToText(text, threeWay(before, before, after)));
+    };
     if (structured) {
+      const meta = s.ydoc.getMap("structured");
+      for (const side of ["before", "after"] as const) {
+        const next = structured[side] && transform(structured[side]);
+        if (next !== structured[side]) edits.push(() => meta.set(side, next));
+      }
       const fieldsMap = s.ydoc.getMap("fields");
-      const pendingFieldEdits: { ytext: Y.Text; edits: ReturnType<typeof threeWay> }[] = [];
       for (const item of structured.data.qr.item ?? []) {
         const raw = fieldsMap.get(item.linkId);
-        if (!(raw instanceof Y.Text)) continue;
-        const before = raw.toString();
-        const after = transform(before);
-        if (after === before) continue;
-        const edits = threeWay(before, before, after);
-        if (edits.length) pendingFieldEdits.push({ ytext: raw, edits });
+        if (raw instanceof Y.Text) editText(raw);
       }
-      if (!pendingFieldEdits.length) return false;
-      s.ydoc.once("update", (u: Uint8Array) => { update = u; });
-      s.ydoc.transact(() => {
-        for (const { ytext, edits } of pendingFieldEdits) {
-          for (const e of edits) {
-            if (e.to > e.from) ytext.delete(e.from, e.to - e.from);
-            if (e.insert) ytext.insert(e.from, e.insert);
-          }
-        }
-      }, "server-transform");
     } else {
-      const body = s.ydoc.getText("markdown");
-      const before = body.toString();
-      const after = transform(before);
-      if (after === before) return false;
-      const edits = threeWay(before, before, after);
-      if (!edits.length) return false;
-      s.ydoc.once("update", (u: Uint8Array) => { update = u; });
-      s.ydoc.transact(() => {
-        for (const e of edits) {
-          if (e.to > e.from) body.delete(e.from, e.to - e.from);
-          if (e.insert) body.insert(e.from, e.insert);
-        }
-      }, "server-transform");
+      editText(s.ydoc.getText("markdown"));
     }
+    if (!edits.length) return false;
+    const update = captureUpdate(s.ydoc, () => edits.forEach((edit) => edit()), "server-transform");
     if (update && update.length > 2) {
       s.approx += update.length;
       s.active = now();

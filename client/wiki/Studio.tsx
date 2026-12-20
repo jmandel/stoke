@@ -186,6 +186,7 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
   }
   const [discard, ask] = useState(false);
   const [old, setOld] = useState<Page>();
+  const restored = useMemo(() => old && s.previewRestore(old), [old, s]);
   const [summary, describe] = useState("");
   usePageAddress(s.page, undefined, true);
   const permalink = pageUrl(s.page);
@@ -252,7 +253,10 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
         if (!isPageResource(raw) || raw.status === "preliminary" || raw.id !== s.page.id)
           throw Error("Unavailable version");
         const prior = compositionToPage(raw);
-        setOld(formSave(prior) && !hasStructuredDoc(s.ydoc) ? restoreAnswers(prior, base) : prior);
+        const target = formSave(prior) && !hasStructuredDoc(s.ydoc) ? restoreAnswers(prior, base) : prior;
+        // Report a version that no longer fits the form before offering to restore it.
+        s.previewRestore(target);
+        setOld(target);
       })
       .catch((e) => {
         if (!c.signal.aborted) notify(e.message, "error");
@@ -535,11 +539,11 @@ function Draft({ s, state, restore }: { s: CoSession; state: CoState; restore: s
           </footer>
         </Overlay>
       )}
-      {old && (
+      {old && restored && (
         <Overlay heading={"Restore version " + restore + "?"} close={() => setOld(undefined)}>
           <p>{formSave(old) ? "This replaces the form answers in the shared draft." : "This replaces the current shared draft."} The published page stays unchanged.</p>
           {failure && <p role="alert">{failure.message}</p>}
-          <Redline before={base.title + "\n\n" + visibleText(base.markdown)} after={old.title + "\n\n" + toText(old)} />
+          <Redline before={base.title + "\n\n" + visibleText(base.markdown)} after={restored.title + "\n\n" + visibleText(restored.markdown)} />
           <footer>
             <button className="button" onClick={() => setOld(undefined)}>
               Cancel

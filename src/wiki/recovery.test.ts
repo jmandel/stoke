@@ -88,3 +88,18 @@ test("C5: structured-page offline copies with empty text are retained when field
   expect(store.getItem(prefix + ":unchanged")).toBeNull();
   expect(store.getItem(prefix + ":edited")).toBeTruthy();
 });
+
+test("C2 M3: a malformed structured copy is skipped without hiding the sound ones", () => {
+  const fields = (f: unknown) => JSON.stringify({ title: "T", text: "", baseTitle: "T", baseText: "", fields: f, baseFields: {}, at: 1 });
+  const store = local({
+    [prefix + ":null"]: fields({ notes: null }),
+    [prefix + ":bare"]: fields({ notes: "text" }),
+    [prefix + ":kind"]: fields({ notes: { value: "text" } }),
+    [prefix + ":prose"]: fields({ notes: { prose: true, value: [] } }),
+    [prefix + ":typed"]: fields({ notes: { prose: false, value: "x" } }),
+    [prefix + ":answer"]: fields({ notes: { prose: false, value: [null] } }),
+    [prefix + ":good"]: fields({ notes: { prose: true, value: "Kept" } }),
+  });
+  expect(recoveryCopies(store, prefix, new Set(), base).map((c) => c.key)).toEqual([prefix + ":good"]);
+  expect(store.length).toBe(7);
+});

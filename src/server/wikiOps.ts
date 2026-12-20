@@ -4,7 +4,8 @@ import { createHash } from "node:crypto";
 import { EXT, SYS_SPACE_KEY, TRACKERS_QUERY, joinTrackers } from "../model";
 import { EXT_PAGE, compositionToPage, contentOf, draftComposition, draftIdOf, fhirSections, isDraft, isPageResource, markdownToSections, pageTypeOf, publishedFrom, sectionsToMarkdown } from "../wiki/model";
 import { applyData, dataOn, docHash, richFieldUrl, structuredSurrounding, structuredToSections, type StructuredData } from "../wiki/structured";
-import { applyEdits, threeWay } from "../wiki/merge";
+import { merge3, mergeAnswers } from "../wiki/merge";
+import type { StructuredSnapshot } from "../wiki/structuredDoc";
 import { archivedAs, archiveRoot } from "../wiki/archive";
 import { descendants, transferSummary } from "../wiki/transfer";
 import { branchIds, placements, placed, type Placement } from "../wiki/placement";
@@ -27,6 +28,7 @@ import type { FhirStore } from "./fhirStore";
 import { refId, type Write, type WritePipeline } from "./writeRules";
 
 const EXPUNGE_BATCH = 500;
+const MAX_LINEAGE_LOOKBACK = 20;
 
 const paramOf = (body: any, name: string) =>
   (body?.parameter || []).find((x: any) => x.name === name);
@@ -72,42 +74,47 @@ function editStructuredResource(
   return applyData({ ...rest, section: nextSections }, nextData);
 }
 
+/** Merge an externally saved version into the room's content: answers and the Markdown around the form. */
 function mergeStructuredData(
-  base: StructuredData | undefined,
-  local: StructuredData,
-  existing: StructuredData,
-): { merged: StructuredData; changed: boolean } {
-  const merged: StructuredData = structuredClone(local);
-  const baseById = new Map<string, any>((base?.qr.item ?? []).map((i: any) => [i.linkId, i]));
-  const existingById = new Map<string, any>((existing.qr.item ?? []).map((i: any) => [i.linkId, i]));
-  let changed = false;
-  for (const item of merged.qr.item ?? []) {
-    const ext = existingById.get(item.linkId);
+  base: StructuredSnapshot | undefined,
+  local: StructuredSnapshot,
+  existing: StructuredSnapshot,
+  repeats: Record<string, boolean>,
+): StructuredSnapshot {
+  const data: StructuredData = structuredClone(local.data);
+  const answers = (x?: StructuredSnapshot) => new Map<string, any[]>((x?.data.qr.item ?? []).map((i: any) => [i.linkId, i.answer ?? []]));
+  const was = answers(base), theirs = answers(existing);
+  // Without the common version nobody can say who changed what: keep the room's text, else the saved one.
+  const text = (b: string | undefined, l: string, e: string) => (b === undefined ? l || e : merge3(b, l, e));
+  for (const item of data.qr.item ?? []) {
+    const ext = theirs.get(item.linkId);
     if (!ext) continue;
-    const b = baseById.get(item.linkId);
-    const isProse = Boolean(item.extension?.some((e: any) => e.url === richFieldUrl));
-    if (isProse) {
-      const bStr = b?.answer?.[0]?.valueString ?? "";
-      const lStr = item.answer?.[0]?.valueString ?? "";
-      const eStr = ext.answer?.[0]?.valueString ?? "";
-      const edits = threeWay(bStr, lStr, eStr);
-      if (edits.length) {
-        const nextStr = applyEdits(lStr, edits);
-        item.answer = nextStr ? [{ valueString: nextStr }] : [];
-        changed = true;
-      }
+    const b = base ? was.get(item.linkId) ?? [] : undefined;
+    const cur: any[] = item.answer ?? [];
+    let next: any[];
+    if (item.extension?.some((e: any) => e.url === richFieldUrl)) {
+      const str = text(b && (b[0]?.valueString ?? ""), cur[0]?.valueString ?? "", ext[0]?.valueString ?? "");
+      next = str ? [{ valueString: str }] : [];
     } else {
-      const bJson = JSON.stringify(b?.answer ?? []);
-      const lJson = JSON.stringify(item.answer ?? []);
-      const eJson = JSON.stringify(ext.answer ?? []);
-      if (eJson !== bJson && lJson === bJson) {
-        item.answer = structuredClone(ext.answer ?? []);
-        changed = true;
-      }
+      next = b ? mergeAnswers(b, ext, cur, repeats[item.linkId]) : cur.length ? cur : ext;
     }
+    if (next.length) item.answer = next;
+    else delete item.answer;
   }
-  return { merged, changed };
+  return {
+    data,
+    before: text(base?.before, local.before, existing.before),
+    after: text(base?.after, local.after, existing.after),
+  };
 }
+
+const lineageOf = (c: any): string | undefined =>
+  c?.extension?.find((e: any) => e.url === EXT_PAGE.lineage)?.valueString;
+
+const snapshotOf = (c: any): StructuredSnapshot | undefined => {
+  const data = c && dataOn(c);
+  return data && { data, ...structuredSurrounding(compositionToPage(c)) };
+};
 
 function editSections(sections: any[], edit: (md: string) => string | undefined): any[] | undefined {
   for (let i = 0; i < sections.length; i++) {
@@ -643,19 +650,16 @@ export function createWikiOps(d: WikiOpsDeps) {
     if (!item || typeof done !== "boolean") {
       throw new Denied(400, "$tick takes a Parameters with item (valueString: the action item's id) and done (valueBoolean)", "invalid");
     }
-    const page = await d.read(`Composition/${pageId}`);
-    if (!page || !isPageResource(page) || isDraft(page)) {
-      throw new Denied(404, `Composition/${pageId} is not a wiki page`, "not-found");
-    }
-    const it = actionsOf(page).find((x) => x.id === item);
-    if (!it) throw new Denied(404, `Composition/${pageId} has no action item ${item}`, "not-found");
-    const updateResource = (res: any, text: string) => {
+    const boxes = (res: any, text: string) => {
       let count = 0;
       editSections(res.section || [], (md) => {
         count += checklistItems(md, () => undefined).filter((x) => x.text === text).length;
         return undefined;
       });
-      if (count !== 1) {
+      return count;
+    };
+    const updateResource = (res: any, text: string) => {
+      if (boxes(res, text) !== 1) {
         throw new Denied(409, "This checkbox cannot be uniquely identified. Edit it directly on the page.", "conflict");
       }
       if (dataOn(res)) {
@@ -666,33 +670,57 @@ export function createWikiOps(d: WikiOpsDeps) {
       const { meta: _m, ...rest } = res;
       return { ...rest, section: nextSections };
     };
-    const nextPage = updateResource(page, it.text);
-    const draft = await d.read(`Composition/${draftIdOf(pageId)}`);
-    const di = draft && actionsOf(await d.stampPage(structuredClone(draft), draft)).find((x) => x.id === item);
-    const nextDraft = di && updateResource(draft, di.text);
-    const draftState = !draft ? "none" : !di ? "missing" : nextDraft ? "ticked" : "unchanged";
-    const what = `${done ? "tick" : "untick"}: ${it.text}${draftState === "missing" ? " (the draft no longer has this item; left alone)" : ""}`;
-    const writes: Write[] = [];
-    if (nextPage) {
-      writes.push({ method: "PUT", type: "Composition", id: pageId, resource: nextPage, ifMatch: `W/"${page.meta.versionId}"`, editing: what });
-    }
-    if (nextDraft) {
-      writes.push({ method: "PUT", type: "Composition", id: draft.id, resource: nextDraft, ifMatch: `W/"${draft.meta.versionId}"`, editing: what });
-    }
-    const headers = () => new Headers({ "content-type": "application/fhir+json", "x-stoke-tick-draft": draftState });
-    if (!writes.length) return d.fhirResponse(page, 200, headers());
-    const res = await d.getPipeline().send(writes, p, false);
-    if (!res.ok) return res;
-    // Propagate the tick into any active live WebSocket co-editing room so autosave doesn't revert it.
-    if (draftState !== "missing") {
-      const tickText = di?.text ?? it.text;
+    for (let attempt = 0; ; attempt++) {
+      const page = await d.read(`Composition/${pageId}`);
+      if (!page || !isPageResource(page) || isDraft(page)) {
+        throw new Denied(404, `Composition/${pageId} is not a wiki page`, "not-found");
+      }
+      const it = actionsOf(page).find((x) => x.id === item);
+      if (!it) throw new Denied(404, `Composition/${pageId} has no action item ${item}`, "not-found");
+      const nextPage = updateResource(page, it.text);
+      const draft = await d.read(`Composition/${draftIdOf(pageId)}`);
+      // Saving a draft recomputes its index of action items, which can drop or renumber this one
+      // (a box that no longer names a person). The same line in the draft is still the same box.
+      const draftText = draft && (
+        actionsOf(await d.stampPage(structuredClone(draft), draft)).find((x) => x.id === item)?.text ??
+        (boxes(draft, it.text) === 1 ? it.text : undefined)
+      );
+      const nextDraft = draftText !== undefined ? updateResource(draft, draftText) : undefined;
+      const draftState = !draft ? "none" : draftText === undefined ? "missing" : nextDraft ? "ticked" : "unchanged";
+      const what = `${done ? "tick" : "untick"}: ${it.text}${draftState === "missing" ? " (the draft no longer has this item; left alone)" : ""}`;
+      const writes: Write[] = [];
+      if (nextPage) {
+        writes.push({ method: "PUT", type: "Composition", id: pageId, resource: nextPage, ifMatch: `W/"${page.meta.versionId}"`, editing: what });
+      }
+      if (nextDraft) {
+        writes.push({ method: "PUT", type: "Composition", id: draft.id, resource: nextDraft, ifMatch: `W/"${draft.meta.versionId}"`, editing: what });
+      }
+      if (writes.length) {
+        const res = await d.getPipeline().send(writes, p, false);
+        // An autosave of the open draft can land between the read and the write: read it again.
+        if ((res.status === 409 || res.status === 412) && attempt < 2) continue;
+        if (!res.ok) return res;
+      }
+      // Tick the open co-editing room too, so its next autosave doesn't revert the box. The room can
+      // be ahead of the saved draft, so this doesn't depend on what the draft had.
+      const texts = [...new Set([draftText, it.text].filter((x) => x !== undefined))];
       d.getLive().docs.transformLiveMarkdown(
         `Composition/${draftIdOf(pageId)}`,
-        (md) => tickInMarkdown(md, tickText, done) ?? md,
+        (md) => {
+          for (const text of texts) {
+            const next = tickInMarkdown(md, text, done);
+            if (next !== undefined) return next;
+          }
+          return md;
+        },
         p,
       );
+      return d.fhirResponse(
+        writes.length ? await d.read(`Composition/${pageId}`) : page,
+        200,
+        new Headers({ "content-type": "application/fhir+json", "x-stoke-tick-draft": draftState }),
+      );
     }
-    return d.fhirResponse(await d.read(`Composition/${pageId}`), 200, headers());
   }
 
   async function renamePages(id: string, body: any, p: Principal): Promise<Response> {
@@ -804,6 +832,29 @@ export function createWikiOps(d: WikiOpsDeps) {
     }
   }
 
+  /** Whether each field of a structured page's form repeats (empty when the form cannot be found). */
+  async function formRepeats(data: StructuredData): Promise<Record<string, boolean>> {
+    const form = data.schema ?? (await d.readCached(`Questionnaire/${data.form}`));
+    return Object.fromEntries((form?.item ?? []).map((f: any) => [f.linkId, f.repeats === true]));
+  }
+
+  /**
+   * The version the room and the saved draft have in common. Usually `base`, the last one the room
+   * heard of. The room's own later saves (stamped with its lineage) count too: an editor's explicit
+   * checkpoint, or an autosave whose answer was lost. Merging those from `base` would repeat their text.
+   */
+  async function commonVersion(id: string, existing: any, base: string, lineage: string): Promise<any> {
+    if (lineageOf(existing) === lineage) return existing;
+    const prefix = `Composition/${id}/_history/`;
+    const from = base.startsWith(prefix) ? Number(base.slice(prefix.length)) : 0;
+    const last = Number(existing.meta?.versionId);
+    for (let v = last - 1; v > Math.max(from, last - 1 - MAX_LINEAGE_LOOKBACK); v--) {
+      const c = await d.read(prefix + v);
+      if (lineageOf(c) === lineage) return c;
+    }
+    return d.read(base);
+  }
+
   /** Server-side Yjs seed hook (R4): load initial title/markdown/structured/base from draft or page. */
   async function docSeed(doc: string) {
     const id = doc.replace(/^Composition\//, "");
@@ -819,6 +870,7 @@ export function createWikiOps(d: WikiOpsDeps) {
       structured,
       before: sur?.before,
       after: sur?.after,
+      ...(structured ? { repeats: await formRepeats(structured) } : {}),
       base: `Composition/${source.id}/_history/${source.meta?.versionId ?? "1"}`,
     };
   }
@@ -855,39 +907,39 @@ export function createWikiOps(d: WikiOpsDeps) {
       let structured = snap.structured;
       let mergedTitle: string | undefined;
       let mergedMarkdown: string | undefined;
-      let mergedStructured: StructuredData | undefined;
+      let before = snap.before ?? "";
+      let after = snap.after ?? "";
+      let merged: { mergedStructured: StructuredData; mergedBefore: string; mergedAfter: string } | undefined;
 
       const existingRef = existing?.meta?.versionId ? `${draftPrefix}${existing.meta.versionId}` : undefined;
       if (existing && snap.base && existingRef !== snap.base) {
         // The draft changed outside this room (e.g. $tick or an agent write):
         // 3-way merge the external changes against snap.base instead of silently reverting them.
-        const baseDoc = await d.read(snap.base);
+        const baseDoc = await commonVersion(id, existing, snap.base, snap.lineage);
         const existingParsed = compositionToPage(existing);
-        const existingStructured = dataOn(existing);
+        const existingStructured = snapshotOf(existing);
         if (baseDoc?.title && existingParsed.title !== baseDoc.title && title === baseDoc.title) {
           title = existingParsed.title;
           mergedTitle = title;
         }
         if (structured && existingStructured) {
-          const baseStructured = baseDoc ? dataOn(baseDoc) : undefined;
-          const m = mergeStructuredData(baseStructured, structured, existingStructured);
-          if (m.changed) {
-            structured = m.merged;
-            mergedStructured = m.merged;
+          const m = mergeStructuredData(snapshotOf(baseDoc), { data: structured, before, after }, existingStructured, await formRepeats(structured));
+          if (docHash("", "", m) !== docHash("", "", { data: structured, before, after })) {
+            structured = m.data;
+            before = m.before;
+            after = m.after;
+            merged = { mergedStructured: m.data, mergedBefore: before, mergedAfter: after };
           }
         } else if (!structured && !existingStructured && baseDoc) {
           const baseMd = sectionsToMarkdown(compositionToPage(baseDoc).sections);
           const existingMd = sectionsToMarkdown(existingParsed.sections);
-          const edits = threeWay(baseMd, markdown, existingMd);
-          if (edits.length) {
-            markdown = applyEdits(markdown, edits);
-            mergedMarkdown = markdown;
-          }
+          const next = merge3(baseMd, markdown, existingMd);
+          if (next !== markdown) mergedMarkdown = markdown = next;
         }
       }
 
       const nextSections = structured
-        ? structuredToSections(structured, snap.before ?? "", snap.after ?? "")
+        ? structuredToSections(structured, before, after)
         : markdownToSections(markdown);
       const content = {
         title,
@@ -929,14 +981,14 @@ export function createWikiOps(d: WikiOpsDeps) {
       const hash = docHash(
         title,
         structured ? "" : markdown,
-        structured ? { data: structured, before: snap.before ?? "", after: snap.after ?? "" } : null,
+        structured ? { data: structured, before, after } : null,
       );
       return {
         base: `Composition/${id}/_history/${version}`,
         hash,
         ...(mergedTitle !== undefined ? { mergedTitle } : {}),
         ...(mergedMarkdown !== undefined ? { mergedMarkdown } : {}),
-        ...(mergedStructured !== undefined ? { mergedStructured } : {}),
+        ...merged,
       };
     }
     return undefined;
