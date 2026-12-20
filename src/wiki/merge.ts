@@ -272,9 +272,12 @@ function keeps(base: string, made: diff.Diff[], after: diff.Diff[]): boolean {
 
 const CJK = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/u;
 const LETTER = /^[\p{L}\p{N}_]/u;
-const RUN = /^([\p{L}\p{N}_])\1{3,}$/u;
-const SPACED = (s: string) => LETTER.test(s) && !CJK.test(s) && !RUN.test(s);
-const TOKEN = /([\p{L}\p{N}_])\1{3,23}|[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]\p{M}*|[\p{L}\p{N}_][\p{L}\p{N}\p{M}_]*|\s|\p{Extended_Pictographic}(?:\u200D\p{Extended_Pictographic}|\uFE0F|\p{Emoji_Modifier})*|[^\s]/gu;
+const SPACED = (s: string) => LETTER.test(s) && !CJK.test(s);
+const WORD_CHAR = "(?![\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Thai}])[\\p{L}\\p{N}_]";
+const TOKEN = new RegExp(
+  `[\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Thai}]\\p{M}*|${WORD_CHAR}(?:${WORD_CHAR}|\\p{M})*|\\s|\\p{Extended_Pictographic}(?:\\u200D\\p{Extended_Pictographic}|\\uFE0F|\\p{Emoji_Modifier})*|[^\\s]`,
+  "gu",
+);
 
 /**
  * Merge two copies of one live document that both descend from `base`, where nobody can say which typing
@@ -286,7 +289,7 @@ export function mergeCopies(base: string, a: string, b: string): string {
   if (keeps(base, textDiff(base, a), ab)) return b;
   if (keeps(base, textDiff(base, b), ab.map(([op, text]): diff.Diff => [-op as diff.Diff[0], text]))) return a;
   const { encode, token, full } = alphabet();
-  // Whole Unicode words/graphemes (splitting CJK/Kana/Thai per char, punctuation like '.'/':', and 24-char uniform runs).
+  // Whole Unicode words/graphemes (splitting CJK/Kana/Thai per char and punctuation like '.'/':').
   const [x, y, z] = [base, a, b].map((text) => encode(text.match(TOKEN) ?? []));
   if (full()) return merge3(base, a, b);
   // Which base word each word is (-1: none), and where each base word now is (-1: gone).
@@ -311,23 +314,29 @@ export function mergeCopies(base: string, a: string, b: string): string {
     j = n + 1;
   }
   parts.push(...textDiff(y.slice(i), z.slice(j), work));
-  // If the two copies deleted disjoint parts of base and share no new tokens, merge3 preserves exact 3-way order.
-  let sharedNew = false, yOnlyBase = false, zOnlyBase = false;
+  let out = "", last = "", side = 0, gap = false, lastBase = -1;
   i = j = 0;
-  for (const [op, s] of parts) {
-    for (let k = 0; k < s.length; k++) {
-      if (op === diff.EQUAL) { if (inA.is[i + k] < 0 && inB.is[j + k] < 0) sharedNew = true; }
-      else if (op === diff.DELETE) { const p = inA.is[i + k]; if (p >= 0 && inB.at[p] < 0) yOnlyBase = true; }
-      else { const p = inB.is[j + k]; if (p >= 0 && inA.at[p] < 0) zOnlyBase = true; }
+  for (let idx = 0; idx < parts.length; idx++) {
+    const [op, s] = parts[idx];
+    // When both copies independently edited the same long single token (e.g. a space-free run), 3-way merge its characters.
+    const next = parts[idx + 1];
+    if (op === diff.DELETE && next?.[0] === diff.INSERT && s.length === 1 && next[1].length === 1 && inA.is[i] < 0 && inB.is[j] < 0) {
+      const p = lastBase + 1;
+      if (p < x.length && inA.at[p] < 0 && inB.at[p] < 0 && token(x[p]).length > 48 && token(s).length > 48 && token(next[1]).length > 48) {
+        const merged = merge3(token(x[p]), token(s), token(next[1]));
+        if (gap && SPACED(last) && SPACED(merged)) out += " ";
+        out += last = merged;
+        side = 0;
+        gap = false;
+        lastBase = p;
+        i += 1;
+        j += 1;
+        idx++;
+        continue;
+      }
     }
-    if (op !== diff.INSERT) i += s.length;
-    if (op !== diff.DELETE) j += s.length;
-  }
-  if (!sharedNew && yOnlyBase && zOnlyBase) return merge3(base, a, b);
-  let out = "", last = "", side = 0, gap = false;
-  i = j = 0;
-  for (const [op, s] of parts) {
     for (let k = 0; k < s.length; k++) {
+      if (op === diff.EQUAL && inA.is[i + k] >= 0) lastBase = inA.is[i + k];
       const p = op === diff.DELETE ? inA.is[i + k] : op === diff.INSERT ? inB.is[j + k] : -1;
       if (p < 0 || (op === diff.DELETE ? inB : inA).at[p] >= 0) {
         const word = token(s[k]);

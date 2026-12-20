@@ -437,7 +437,7 @@ test("C7-01 & C7-02: repetitive long single lines, contiguous runs, and Unicode/
     }
   }
   for (const tail of ["", "\n", " ", "."]) {
-    for (const n of [1000, 6000]) {
+    for (const n of [217, 241, 529, 1000, 6000, 6001]) {
       const rep = (ch: string) => ch.repeat(n);
       const base = rep("a") + rep("b") + rep("c") + tail;
       const outer = rep("d") + rep("b") + rep("e") + tail;
@@ -449,6 +449,14 @@ test("C7-01 & C7-02: repetitive long single lines, contiguous runs, and Unicode/
       }
     }
   }
+  const longWord = "abcdefghij".repeat(10);
+  expect(mergeCopies(longWord, "X" + longWord.slice(1), longWord.slice(0, -1) + "Y")).toBe("X" + longWord.slice(1, -1) + "Y");
+  expect(mergeCopies(longWord, longWord.slice(0, -1) + "Y", "X" + longWord.slice(1))).toBe("X" + longWord.slice(1, -1) + "Y");
+  expect(mergeCopies("red blue green", "black gold green", "red pink white")).toBe("black gold pink white");
+  expect(mergeCopies("red blue green", "red pink white", "black gold green")).toBe("black pink gold white");
+  expect(mergeCopies("Plan ", "Plan 1000", "Plan 1111")).toBe("Plan 1000 1111");
+  expect(mergeCopies("A你好世界", "A您好世界", "A你好地球")).toBe("A您好地球");
+  expect(mergeCopies("A你好世界", "A你好地球", "A您好世界")).toBe("A您好地球");
   const b64 = "a".repeat(64) + " ";
   expect(mergeCopies(b64, b64 + "common red", b64 + "common blue")).toBe(b64 + "common red blue");
   expect(mergeCopies(b64, b64 + "café", b64 + "côté")).toBe(b64 + "café côté");
