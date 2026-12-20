@@ -156,7 +156,7 @@ export function evaluate(expression: string, resource: any, vars: Record<string,
  * of the item's ancestors and the item. Broken variable expressions propagate `ExprError` rather
  * than being silently coerced to `[]` (callers may handle or surface them explicitly).
  */
-export function varsFor(q: any, qr: any, ctx: LaunchContext, chain: any[] = []): Record<string, any> {
+export function varsFor(q: any, qr: any, ctx: LaunchContext, chain: any[] = [], focus = qr): Record<string, any> {
   const vars: Record<string, any> = Object.assign(Object.create(null), { resource: qr, questionnaire: q, ...ctx });
   let count = 0;
   let totalBytes = 0;
@@ -170,7 +170,7 @@ export function varsFor(q: any, qr: any, ctx: LaunchContext, chain: any[] = []):
       if (++count > MAX_VARS_COUNT) {
         throw new ExprError(`Too many SDC variables (limit ${MAX_VARS_COUNT})`, v.expression);
       }
-      const val = evaluate(v.expression, qr, vars);
+      const val = evaluate(v.expression, holder === q ? qr : focus, vars);
       totalBytes += JSON.stringify(val).length;
       if (totalBytes > MAX_VARS_BYTES) {
         throw new ExprError("SDC variable evaluation exceeded memory budget", v.expression);

@@ -101,4 +101,23 @@ describe("DocumentReference attachment_blob deduplication", () => {
     expect(blobs).toHaveLength(0);
     expect(slim).toEqual(doc);
   });
+
+  test("R3-LOW-1: rejects caller-supplied engine-attachment-sha256 extension even when data is omitted", () => {
+    const forged = {
+      resourceType: "DocumentReference",
+      id: "forged-pointer",
+      status: "current",
+      content: [
+        {
+          attachment: {
+            contentType: "text/plain",
+            _data: {
+              extension: [{ url: attachmentDigestUrl, valueString: "a".repeat(64) }],
+            },
+          },
+        },
+      ],
+    };
+    expect(() => dehydrateDocumentReference(forged)).toThrow("Reserved DocumentReference attachment extension");
+  });
 });

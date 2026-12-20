@@ -539,7 +539,7 @@ invalidateShell = shellService.invalidate;
 
 const meetingsIndex = createMeetingsIndexService({
   publicOrigin: PUBLIC_URL,
-  fhirProxy: (req) => asInternal(() => router.proxy(req)),
+  fhirProxy: (req) => router.proxy(req),
 });
 invalidateMeetingsIndex = meetingsIndex.invalidate;
 
@@ -555,8 +555,8 @@ const publicSsr = shell
       logoPath: shell.logoPath,
       publicOrigin: PUBLIC_URL,
       publicFhirJson: async (path) => {
-        const res = await asInternal(() =>
-          router.proxy(new Request(`${PUBLIC_URL}/fhir/${path}`, { headers: { accept: "application/fhir+json" } })),
+        const res = await router.proxy(
+          new Request(`${PUBLIC_URL}/fhir/${path}`, { headers: { accept: "application/fhir+json" } }),
         );
         if (!res.ok) return undefined;
         return res.json().catch(() => undefined);
@@ -571,10 +571,26 @@ const publicSsr = shell
   : undefined;
 if (publicSsr) invalidateSsr = publicSsr.invalidate;
 const serveHtml = shell
-  ? (req: Request) => (publicSsr ? publicSsr.handle(req, shell.index) : shell.index(req))
+  ? (req: Request) =>
+      atIngress(req, clientIp, () => (publicSsr ? publicSsr.handle(req, shell.index) : shell.index(req)))
   : undefined;
 
-const views = analyticsRoot && process.env.STOKE_COUNT_VIEWS === "1" ? viewEndpoint(analyticsRoot, store.base) : undefined;
+const views =
+  analyticsRoot && process.env.STOKE_COUNT_VIEWS === "1"
+    ? viewEndpoint(
+        analyticsRoot,
+        store.base,
+        native
+          ? async (batch) => {
+              try {
+                await native.commitScoped([{ scope: "public", resource: batch, version: undefined }], {});
+              } catch (e: any) {
+                if (e?.status !== 412) throw e;
+              }
+            }
+          : undefined,
+      )
+    : undefined;
 const guide = createGuideService({ rootDir: import.meta.dir });
 const serveGuidePage = shell
   ? countedStatic(
@@ -635,7 +651,9 @@ const server = Bun.serve({
     "/api/shell": requests.admit((req: Request) =>
       atIngress(req, clientIp, () => track("read", "GET /api/shell", async () => gzipped(req, await shellService.handle(req)))),
     ),
-    "/api/meetings": requests.admit((req: Request) => track("read", "GET /api/meetings", async () => gzipped(req, await meetingsIndex.handle(req)))),
+    "/api/meetings": requests.admit((req: Request) =>
+      atIngress(req, clientIp, () => track("read", "GET /api/meetings", async () => gzipped(req, await meetingsIndex.handle(req)))),
+    ),
     "/api/space/:key/home": requests.admit((req: Request) =>
       atIngress(req, clientIp, () => track("read", "GET /api/space/:key/home", async () => gzipped(req, await spaceHome.handle(req)))),
     ),
@@ -688,7 +706,7 @@ const server = Bun.serve({
         headers: { "content-type": "text/plain; charset=utf-8" },
       }),
     "/ops/stats": opsStats,
-    "/*": serveHtml ? countedStatic(serveHtml, "GET / (index.html)") : index,
+    "/*": serveHtml ? requests.admit(countedStatic(serveHtml, "GET / (index.html)")) : index,
   },
 });
 
@@ -721,7 +739,11 @@ export async function stopApplication() {
   liveRef.backstop.stop();
   await Promise.all([admitted, stopped]);
   liveRef.presence.stop();
-  await views?.stop();
+  try {
+    await views?.stop();
+  } catch (e) {
+    console.warn("View count shutdown flush failed:", (e as Error)?.message);
+  }
   await native?.close();
 }
 

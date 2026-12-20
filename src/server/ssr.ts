@@ -33,6 +33,8 @@ const brotli = promisify(brotliCompress);
 
 const MAX_SSR_CACHE = 32;
 const MAX_SSR_CACHE_BYTES = 4_000_000;
+const MAX_NEG_CACHE = 256;
+const NEG_TTL_MS = 15_000;
 
 function esc(s: string | undefined | null): string {
   if (!s) return "";
@@ -150,6 +152,7 @@ export function createPublicSsr(deps: SsrDeps) {
   let gen = 0;
   let cacheBytes = 0;
   const cache = new Map<string, CacheSlot>();
+  const negCache = new Map<string, number>();
 
   const deleteSlot = (key: string) => {
     const existing = cache.get(key);
@@ -161,6 +164,7 @@ export function createPublicSsr(deps: SsrDeps) {
 
   const clearCache = () => {
     cache.clear();
+    negCache.clear();
     cacheBytes = 0;
   };
 
@@ -176,6 +180,7 @@ export function createPublicSsr(deps: SsrDeps) {
     }
     if (!changed.size) return;
     gen += 1;
+    negCache.clear();
     for (const t of changed) {
       if (SHELL_DEPS.has(t)) {
         clearCache();
@@ -603,12 +608,26 @@ export function createPublicSsr(deps: SsrDeps) {
 
     let slot = cache.get(path);
     if (!slot) {
+      const negExp = negCache.get(path);
+      if (negExp !== undefined) {
+        if (negExp > Date.now()) return fallback(req);
+        negCache.delete(path);
+      }
       const myGen = gen;
       const [rendered, shellData] = await Promise.all([
         renderBodyForPath(path).catch(() => undefined),
         deps.publicShellData?.().catch(() => undefined),
       ]);
-      if (!rendered) return fallback(req);
+      if (!rendered) {
+        if (myGen === gen) {
+          if (negCache.size >= MAX_NEG_CACHE) {
+            const oldest = negCache.keys().next().value;
+            if (oldest !== undefined) negCache.delete(oldest);
+          }
+          negCache.set(path, Date.now() + NEG_TTL_MS);
+        }
+        return fallback(req);
+      }
       const info = deps.htmlFor(path);
       let html = info.html;
       let headInject = "";

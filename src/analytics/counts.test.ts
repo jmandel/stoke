@@ -1,5 +1,8 @@
 import { test, expect } from "bun:test";
-import { countsView, counter } from "./counts";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { countsView, counter, viewEndpoint } from "./counts";
 import { projector, eligible } from "./project";
 test("visible opens accumulate by target and UTC hour with stable retry IDs", async () => {
   const writes: any[] = [];
@@ -41,4 +44,38 @@ test("shutdown joins a periodic flush including records arriving during the save
   wait.resolve();
   await Promise.all([closing, periodic]);
   expect(writes).toBe(2);
+});
+
+test("H24: viewEndpoint uses in-process save callback on native engine instead of unauthenticated HTTP PUT", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "stoke-views-"));
+  try {
+    const gen = "1700000000000-deadbeef";
+    mkdirSync(join(dir, gen), { recursive: true });
+    writeFileSync(join(dir, "current"), gen + "\n");
+    writeFileSync(join(dir, gen, "targets.txt"), "Task/123\n");
+    const saved: any[] = [];
+    const ep = viewEndpoint(dir, "http://127.0.0.1:1/unreachable", async (batch) => {
+      saved.push(batch);
+    });
+    await Bun.sleep(20);
+    const body = JSON.stringify({ target: "Task/123" });
+    const res = await ep.handle(
+      new Request("https://stoke.example/analytics/view", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "content-length": String(body.length),
+          "sec-fetch-site": "same-origin",
+        },
+        body,
+      }),
+    );
+    expect(res.status).toBe(204);
+    await ep.stop();
+    expect(saved).toHaveLength(1);
+    expect(saved[0].resourceType).toBe("MeasureReport");
+    expect(saved[0].group[0].code.coding[0].code).toBe("Task/123");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

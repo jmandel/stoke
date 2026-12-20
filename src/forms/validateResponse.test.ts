@@ -1,0 +1,127 @@
+import { expect, test } from "bun:test";
+import {
+  applyCalculated, buildItems, emptyState, populateState, prefillState, stateFromResponse,
+  validateState, type QItem, type QRItem, type Questionnaire, type QuestionnaireResponse,
+} from "./model";
+import { SDC, type ExprKind } from "./sdc";
+import { checkForm } from "./tree";
+import { validateResponse } from "./validateResponse";
+
+const form = (...item: QItem[]): Questionnaire => ({ resourceType: "Questionnaire", status: "active", title: "Test", item });
+const response = (...item: QRItem[]): QuestionnaireResponse => ({ resourceType: "QuestionnaireResponse", status: "completed", item });
+const expr = (kind: ExprKind, expression: string) => [{ url: SDC[kind], valueExpression: { expression } }];
+const calc = (linkId: string, formula: string): QItem => ({ linkId, type: "integer", extension: expr("calculatedExpression", formula) });
+const value = (id: string) => `item.where(linkId='${id}').answer.value`;
+
+test("C4 checks the submitted hierarchy, cardinality, types and visibility before rebuilding", () => {
+  const q = form({ linkId: "date", type: "date", text: "Date", required: true },
+    { linkId: "group", type: "group", item: [{ linkId: "nested", type: "string" }] },
+    { linkId: "hidden", type: "string", extension: expr("enableWhenExpression", "false") },
+    calc("total", "2 + 3"));
+  const date = { linkId: "date", text: "forged", answer: [{ valueDate: "2025-03-09" }] };
+  const validate = (...items: QRItem[]) => validateResponse(q, response(...items), {});
+  expect(() => validate()).toThrow(/required/);
+  expect(validateResponse(q, response(), {}, true)).toEqual([{ linkId: "total", answer: [{ valueInteger: 5 }] }]);
+  for (const id of ["unknown", "nested", "hidden"]) {
+    expect(() => validate(date, { linkId: id, answer: [{ valueString: "x" }] })).toThrow(id);
+  }
+  expect(() => validate(date, date)).toThrow(/Duplicate/);
+  expect(() => validate({ ...date, answer: [...date.answer, ...date.answer] })).toThrow(/count/);
+  for (const a of [{ valueString: "2025-03-09" }, { valueDate: 1 }, { valueDate: "2025-02-30" }, { ...date.answer[0], valueString: "x" }]) {
+    expect(() => validate({ ...date, answer: [a] })).toThrow(/answer/);
+  }
+  const wrongCalculation = form({ linkId: "x", type: "string" }, calc("number", "item.first().answer"));
+  expect(() => validateResponse(wrongCalculation, response({ linkId: "x", answer: [{ valueString: "bad" }] }), {})).toThrow();
+  expect(validate(date, { linkId: "total", answer: [{ valueInteger: 99 }] })).toEqual([
+    { ...date, text: "Date" }, { linkId: "total", answer: [{ valueInteger: 5 }] },
+  ]);
+});
+
+test("C4 checks nested placement, group cardinality and hidden ancestors", () => {
+  const child: QItem = { linkId: "child", type: "boolean" };
+  const group: QItem = { linkId: "section", type: "group", item: [child] };
+  const row = { linkId: "section", item: [{ linkId: "child", answer: [{ valueBoolean: false }] }] };
+  const repeated = response(row, row);
+  expect(() => validateResponse(form(group), repeated, {})).toThrow(/Duplicate/);
+  expect(validateResponse(form({ ...group, repeats: true }), repeated, {})).toEqual(repeated.item);
+  const hidden = { ...group, extension: expr("enableWhenExpression", "false") };
+  expect(() => validateResponse(form(hidden), response(row), {})).toThrow(/hidden/);
+  expect(() => validateResponse(form(group), response(...row.item), {})).toThrow(/child/);
+  const malformed = { linkId: "section", item: [{ linkId: "child", answer: [{ valueBoolean: "false" }] }] };
+  expect(() => validateResponse(form(group), response(malformed), {}, true)).toThrow(/child/);
+});
+
+test("C4 coded choices use the canonical display and reject unknown codes", () => {
+  const valueCoding = { system: "urn:test", code: "one", display: "One" };
+  const q = form({ linkId: "c", type: "choice", answerOption: [{ valueCoding }] });
+  const submit = (code: string) => validateResponse(q, response({
+    linkId: "c", answer: [{ valueCoding: { code, display: "forged" } }],
+  }), {});
+  expect(submit("one")).toEqual([{ linkId: "c", answer: [{ valueCoding }] }]);
+  expect(() => submit("unknown")).toThrow(/choices/);
+});
+
+const nested = form({ linkId: "parent", type: "string", repeats: true, item: [{ linkId: "note", type: "integer", required: true }] });
+test("C8 refuses to discard a child without a parent", () => {
+  const state = emptyState();
+  state.answers["parent#0/note"] = [{ valueInteger: 1 }];
+  expect(() => buildItems(nested, state)).toThrow(/parent/);
+  state.answers.parent = [{ valueString: "first" }];
+  state.answers["parent#1/note"] = [{ valueInteger: 2 }];
+  expect(() => buildItems(nested, state)).toThrow(/parent/);
+});
+test("C9 children round-trip and required validation runs for each repeated answer", () => {
+  const qr = response({ linkId: "parent", answer: ["x", "y"].map((valueString, i) =>
+    ({ valueString, item: [{ linkId: "note", answer: [{ valueInteger: i + 1 }] }] })) });
+  const state = stateFromResponse(nested, qr);
+  expect(state.answers["parent#1/note"]).toEqual([{ valueInteger: 2 }]);
+  expect(validateResponse(nested, qr, {})).toEqual(qr.item);
+  delete state.answers["parent#1/note"];
+  expect(validateState(nested, state)[0].key).toBe("parent#1/note");
+});
+test("C10 calculates through long chains and detects oscillation", () => {
+  const q = form({ linkId: "a", type: "integer" }, calc("d", value("c")+" + 1"), calc("c", value("b")+" + 1"), calc("b", value("a")+" + 1"));
+  expect(applyCalculated(q, prefillState(q, { a: 7, d: 0 })).answers.d).toEqual([{ valueInteger: 10 }]);
+  expect(() => applyCalculated(form(calc("x", `iif(${value("x")}.exists(), {}, 1)`)), emptyState())).toThrow(/cycle/);
+});
+test("C11 initial and calculated expressions use each row with access to the full resource", () => {
+  const q = form({ linkId: "fee", type: "integer" }, { linkId: "lines", type: "group", repeats: true,
+    extension: [{ url: SDC.variable, valueExpression: { name: "units", expression: value("qty") } }], item: [
+    { linkId: "qty", type: "integer" },
+    { linkId: "price", type: "integer", extension: expr("initialExpression", "%context."+value("qty")+" + 2") },
+    calc("total", "%units * "+value("price")+" + %resource."+value("fee")),
+  ] });
+  const state = populateState(q, {}, prefillState(q, { fee: 1, lines: [{qty: 2}, {qty: 4}] }));
+  expect(state.answers["lines#0/total"]).toEqual([{ valueInteger: 9 }]);
+  expect(state.answers["lines#1/price"]).toEqual([{ valueInteger: 6 }]);
+  expect(state.answers["lines#1/total"]).toEqual([{ valueInteger: 25 }]);
+  const items = buildItems(q, state);
+  expect(validateResponse(q, response(...items), {})).toEqual(items);
+});
+test("H8 fails closed on broken visibility, choices, calculations and empty dynamic options", () => {
+  for (const kind of ["enableWhenExpression", "answerExpression"] as const) {
+    const q = form({ linkId: "x", type: "choice", extension: expr(kind, "%missing.exists()") });
+    expect(validateState(q, emptyState())[0].message).toMatch(/FHIRPath/);
+    expect(() => validateResponse(q, response(), {})).toThrow(/FHIRPath/);
+  }
+  expect(() => validateResponse(form(calc("x", "%missing.id")), response(), {})).toThrow(/FHIRPath/);
+  const q = form({ linkId: "x", type: "choice", extension: expr("answerExpression", "%user.id") });
+  const qr = response({ linkId: "x", answer: [{ valueString: "me" }] });
+  expect(() => validateResponse(q, qr, { user: [] })).toThrow(/choices/);
+  expect(validateResponse(q, qr, { user: { id: "me" } })).toEqual(qr.item);
+});
+test("H9 switching off a field removes it from calculations while retaining raw state", () => {
+  const q = form({ linkId: "need", type: "boolean" }, { linkId: "cost", type: "integer",
+    enableWhen: [{ question: "need", operator: "=", answerBoolean: true }] }, calc("total", value("cost")));
+  const state = applyCalculated(q, prefillState(q, { need: true, cost: 500 }));
+  expect(state.answers.total).toEqual(state.answers.cost);
+  state.answers.need = [{ valueBoolean: false }];
+  const next = applyCalculated(q, state);
+  expect(next.answers.cost).toEqual([{ valueInteger: 500 }]);
+  expect(next.answers.total).toBeUndefined();
+});
+test("H12 builder accepts dynamic options and still rejects missing options", () => {
+  const item: QItem = { linkId: "x", text: "X", type: "choice" };
+  expect(checkForm(form(item))).toHaveLength(1);
+  expect(checkForm(form({ ...item, extension: expr("answerExpression", "%user.id") }))).toEqual([]);
+});

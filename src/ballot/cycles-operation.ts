@@ -190,7 +190,8 @@ export async function enroll(q: any, user: string, action: string, arg: (key: st
       "Review your current registration.",
       409,
     );
-    check(accepting(round, now), "The signup window is closed.", 409);
+    check(round.schedule?.state === "cancelled" || accepting(round, now), "The signup window is closed.", 409);
+    check(!rows.some((s) => s.follows === old.id), "Another voter is following your submission.", 409);
     return send([
       put({ ...old, status: "entered-in-error", authored: at, author: { reference: "Practitioner/" + user } }, old),
     ]);

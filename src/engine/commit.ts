@@ -1,3 +1,4 @@
+import { callScope, fromAppointment } from "../calendar/model";
 import { isIdentityScope } from "../community/account";
 import { subscriptionScope } from "./access/policy";
 import { refreshChannel, scopeTag } from "./events/refresh";
@@ -210,14 +211,19 @@ async function persist(tx: TransactionSQL, changes: Change[]) {
 function hash(parts: unknown[]) {
   return createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 }
-// Supplied by a trusted host after checking the operation and actor. A
-// transaction has a single write boundary and may refer to public resources.
+// Supplied by a trusted host after checking the operation and actor.
+// Writes share one scope unless the calendar host grants per-call scopes.
 export type Writer = {
   /** Trusted FHIR base of the reader. Never taken from a request header. */
   base?: string;
   preview?: boolean;
   /** Called on each attempt once the final identities and previous versions are locked. */
   bindEvidence?: (changes: readonly Readonly<Mutation>[]) => void;
+  /** Per-call authority from calendar management only, never read from a Bundle. */
+  calendar?: {
+    rows: ReadonlyMap<string, { scope: string; previousScope?: string; templateScope?: string }>;
+    authorizeMoves: (tx: TransactionSQL, hosts: ReadonlyMap<string, string>) => Promise<void>;
+  };
   collectionParent?: {key:string;scope:string};
   files?: BinaryFiles;
   requiredCheck?: RequiredCheck;
@@ -409,6 +415,53 @@ async function checkReferences(
     if (used) throw new SearchError("Resource is still referenced", 409);
   }
 }
+
+// Only the trusted calendar service can supply these grants. Validate each
+// destination against the serialized call and confine moves to its host.
+function calendarPlan(calendar: NonNullable<Writer["calendar"]>, items: Mutation[]) {
+  const moves = new Map<string, string[]>();
+  const hosts = new Map<string, string>();
+  const scopes = new Set<string>();
+  const groups = new Map<string, { items: Mutation[]; scope: string; parent?: Writer["collectionParent"] }>();
+  for (const m of items) {
+    const grant = calendar.rows.get(m.url);
+    const call = fromAppointment(m.e.resource);
+    if (!grant || m.method !== "PUT" || !call || grant.scope !== callScope(call))
+      throw new SearchError("Invalid calendar write", 403);
+    const { scope, previousScope, templateScope } = grant;
+    const allowed = (value: string) =>
+      value === "public" ||
+      value === callScope({ ...call, audience: "members" }) ||
+      value === callScope({ ...call, audience: "chairs" });
+    if (previousScope !== undefined && previousScope !== scope) {
+      if (!allowed(previousScope) || !m.e.request.ifMatch)
+        throw new SearchError("Invalid calendar move", 403);
+      hosts.set(m.url, callScope({ ...call, audience: "chairs" }));
+      if (!moves.has(scope)) moves.set(scope, []);
+      moves.get(scope)!.push(m.url);
+      scopes.add(previousScope);
+    }
+    scopes.add(scope);
+    // A single occurrence can have a different audience from its series.
+    const parent = call.series && templateScope && allowed(templateScope) && templateScope !== scope
+      ? { key: "Appointment/" + call.series, scope: templateScope } : undefined;
+    const group = JSON.stringify([scope, parent]);
+    if (!groups.has(group)) groups.set(group, { items: [], scope, parent });
+    groups.get(group)!.items.push(m);
+  }
+  return { groups, scopes, moves, hosts };
+}
+
+// The schema ties all revisions and index generations to the head's scope.
+// Move them together after locking the heads and checking every precondition.
+async function moveCalls(tx: TransactionSQL, keys: string[], scope: string) {
+  await tx`set constraints revision_key_scope_fkey,term_key_scope_fkey deferred`;
+  await tx`update resource set scope=${scope} where key in ${tx(keys)}`;
+  await tx`update revision set scope=${scope} where key in ${tx(keys)}`;
+  await tx`update indexed_term set scope=${scope} where key in ${tx(keys)}`;
+  await tx`set constraints revision_key_scope_fkey,term_key_scope_fkey immediate`;
+}
+
 export async function transaction(db: SQL, writer: Writer, source: any) {
   const raw = serializeResource(source);
   const hasBinary = Boolean(writer.files && raw.includes('"Binary"'));
@@ -584,9 +637,12 @@ export async function executeCommand(
         where key in ${tx(keys.slice(i, i + 1024))} order by key collate "C" for update`;
       for (const row of rows) heads.set(row.key, row);
     }
+    const calendar = writer.calendar;
+    const plan = calendar && calendarPlan(calendar, items);
     for (const m of items) {
       const row = heads.get(m.url);
-      const hidden = !!row && row.scope !== scope;
+      const grant = calendar?.rows.get(m.url);
+      const hidden = !!row && row.scope !== (grant?.previousScope ?? grant?.scope ?? scope);
       const { ifMatch, ifNoneMatch } = m.e.request;
       // Treat out-of-scope resources identically to missing ones for If-Match
       // so PUT/DELETE with If-Match cannot distinguish nonexistent IDs (412)
@@ -604,6 +660,10 @@ export async function executeCommand(
       if (m.method === "DELETE" && !m.existing)
         throw new SearchError("Resource unavailable", 404);
       m.version = (row?.current_version ?? 0) + (m.skip ? 0 : 1);
+    }
+    if (calendar && plan?.moves.size) {
+      await calendar.authorizeMoves(tx, plan.hosts);
+      for (const [target, keys] of plan.moves) await moveCalls(tx, keys, target);
     }
     writer.bindEvidence?.(items);
     const refs = resolveGraph(items, writer.base);
@@ -632,7 +692,7 @@ export async function executeCommand(
             throw new SearchError("Cannot replace a resource with a SUBSETTED representation. Read the full version before editing.", 422);
           resource.id = url.split("/")[1];
           resource.meta = {...resource.meta, versionId:String(version), lastUpdated:instant};
-          const projected = projectRevision(resource, version, scope, { validated: canSkipRevalidate });
+          const projected = projectRevision(resource, version, calendar?.rows.get(url)?.scope ?? scope, { validated: canSkipRevalidate });
           // Page source must not disclose private response references.
           if (kind === "Composition") for (const t of projected.rows)
             if (t.code === "@form-placement") refs.add(t.value);
@@ -677,13 +737,23 @@ export async function executeCommand(
     const deleted = items.filter((m) => m.method === "DELETE").map((m) => m.url);
     const prefix = localBasePrefix(writer.base);
     if (prefix) deleted.push(...deleted.map(key => prefix + key));
-    await checkReferences(tx, refs, scope, deleted, device, writer.collectionParent);
+    if (plan) {
+      for (const group of plan.groups.values()) {
+        const targets = plan.groups.size === 1 ? refs : resolveGraph(group.items, writer.base);
+        await checkReferences(tx, targets, group.scope, [], device, group.parent);
+      }
+    } else {
+      await checkReferences(tx, refs, scope, deleted, device, writer.collectionParent);
+    }
     if (writer.preview) {
       await tx`set constraints all immediate`;
       throw previewDone;
     }
     // PostgreSQL releases the wake-up only when the write commits.
-    if (scope !== subscriptionScope && (scope !== "public" || items.some(m => m.kind === "Practitioner")) && items.some(m=>!m.skip))
+    if (plan) {
+      for (const target of plan.scopes)
+        if (target !== "public") await tx`select pg_notify(${refreshChannel},${scopeTag(target)})`;
+    } else if (scope !== subscriptionScope && (scope !== "public" || items.some(m => m.kind === "Practitioner")) && items.some(m=>!m.skip))
       await tx`select pg_notify(${refreshChannel},${scopeTag(scope)})`;
     const response = {
       resourceType: "Bundle",

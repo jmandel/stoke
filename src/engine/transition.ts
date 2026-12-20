@@ -169,10 +169,11 @@ export async function transition(db: SQL, auth: Authority, input: Decision) {
       const current = await read(task);
       if (!current) throw new SearchError("Unavailable", 404);
       const identity = await read(actor);
+      const isPgToken = Boolean(agent && principal.epoch === "pg");
       if (
         !identity ||
         identity.active === false ||
-        (device && (await read(device))?.status !== "active")
+        (device && !isPgToken && (await read(device))?.status !== "active")
       )
         throw new SearchError("Identity unavailable", 403);
       return async () => {

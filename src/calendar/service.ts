@@ -4,7 +4,7 @@ import { isUserScope } from "../engine/access/policy";
 import { scanPages, ScanCountMismatch } from "../scan";
 import { onDay, rosterSpace, termsOf } from "../wiki/membership";
 import { administrators } from "../workflow/access";
-import { createStore, readAgenda, type AppointmentScan, type AgendaScan } from "./store";
+import { createStore, readAgenda, readSchedule, type AppointmentScan, type AgendaScan } from "./store";
 import { manage } from "./manage";
 import { callScope, fromAppointment, toAppointment } from "./model";
 import { matches } from "./filter";
@@ -22,6 +22,14 @@ import {
 } from "./preferences";
 import type { Actor, Call, Owner, Preference } from "./types";
 
+export type ScopedRow = {
+  resource: any;
+  version: string;
+  scope: string;
+  previousScope?: string;
+  templateScope?: string;
+};
+
 type Dependencies = {
   scanAppointments?: AppointmentScan;
   scanAgenda?: AgendaScan;
@@ -31,7 +39,7 @@ type Dependencies = {
   readScoped?: (path: string, scope?: string) => Promise<any | null>;
   /** Optional native PG scoped commit (writes preferences to user:<id> and calls to callScope(call)). */
   commitScoped?: (
-    rows: { resource: any; version: string; scope: string }[],
+    rows: ScopedRow[],
     actor: Actor,
   ) => Promise<{ version: string; updated: string }[]>;
   upstream: string;
@@ -170,7 +178,7 @@ export function calendarService(d: Dependencies) {
   }
 
   async function commit(
-    rows: { resource: any; version: string; scope: string }[],
+    rows: ScopedRow[],
     actor: Actor
   ) {
     if (d.commitScoped) {
@@ -428,19 +436,30 @@ export function calendarService(d: Dependencies) {
 
     if (path === "/api/calendar/manage") {
       return serial(async () => {
-        const auth = await grants(actor, await store.owners());
-        const calls = (await store.list()).filter(auth.visible);
+        // Native list() is public-only. The agenda scan also loads the templates
+        // and roster under the caller's grant in the same snapshot.
+        const agenda = d.scanAgenda
+          ? await readSchedule(d.scanAgenda, req)
+          : undefined;
+        if (agenda && agenda.actor.practitioner !== who)
+          throw failure(403, "Calendar account changed.");
+        const auth = await grants(actor, await store.owners(), agenda?.groups);
+        const calls = (agenda?.calls ?? await store.list()).filter(auth.visible);
+        const scopes = new Map(calls.map(c => [c.id, callScope(c)]));
         return json(
           await manage(
             body,
             calls,
             auth.owners,
             async (changes) => {
+              const destinations = new Map(changes.map(c => [c.id, callScope(c)]));
               const meta = await commit(
                 changes.map((c) => ({
                   resource: toAppointment(c),
                   version: c.version,
                   scope: callScope(c),
+                  previousScope: scopes.get(c.id),
+                  templateScope: c.series ? destinations.get(c.series) ?? scopes.get(c.series) : undefined,
                 })),
                 actor
               );

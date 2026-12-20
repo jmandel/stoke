@@ -94,7 +94,7 @@ export async function coordination(user: string, read: Read, now: number) {
           )
           .flatMap((s) => {
             const round = rounds.find((t) => t.id === s.round);
-            if (!round || round.phase === "final") return [];
+            if (!round || round.phase === "final" || round.schedule?.state === "cancelled") return [];
             const source = live.find(
               (t) => t.round === s.round && t.organization === s.organization && t.id === s.follows,
             );

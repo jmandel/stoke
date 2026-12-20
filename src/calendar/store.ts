@@ -124,6 +124,14 @@ function collect(result: Call[]) {
   };
 }
 
+// Include every editable date, overlapping calls already underway, and
+// their templates. The native scan resolves parents in the same snapshot.
+export async function readSchedule(scan: AgendaScan, req: Request) {
+  const calls: Call[] = [];
+  const facts = await scan(req, collect(calls), { earliest: Date.now() - maxCallMinutes * 60000 });
+  return { ...facts, calls };
+}
+
 export async function readAgenda(
   scan: AgendaScan,
   req: Request,

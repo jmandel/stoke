@@ -16,7 +16,8 @@ import { startEventPath } from "../engine/service/connectathon";
 import { collectionOperation } from "../engine/service/collections";
 import { formsDirectoryOperation } from "../engine/service/formsDirectory";
 import { isCollection } from "../forms/collection";
-import { isPageSubmission } from "../forms/model";
+import { applyCalculated, fillEnv, isPageSubmission, stateFromResponse, validateState } from "../forms/model";
+import { validateResource } from "../engine/wire";
 import { DocError } from "../live/server/docs";
 import { editDraft } from "../live/server/draftEdit";
 import { coordination, designate } from "../ballot/authority";
@@ -522,7 +523,15 @@ export function createFhirRouter(d: FhirRouteDeps) {
     ) {
       return refuse(403, "forbidden", "Subscription resources are private");
     }
-    if (scoped && req.headers.has("authorization") && !isLivePath) {
+    const isValidateOp =
+      req.method === "POST" && /^[A-Z][A-Za-z]+(\/[A-Za-z0-9.-]{1,64})?\/\$validate(\?|$)/.test(path);
+    const isPublicProxyOp =
+      /^\/fhir\/(?:\$sql-(?:run|export)$|(?:ViewDefinition|Library)\/analytics-)/.test(url.pathname) ||
+      (req.method === "GET" && operationPath === "Practitioner/$directory") ||
+      (req.method === "GET" && /^Group\/[A-Za-z0-9.-]{1,64}\/\$outline$/.test(operationPath)) ||
+      ((req.method === "GET" || req.method === "POST") && pageOp?.[2] === "render") ||
+      (Boolean(d.native) && isValidateOp);
+    if (scoped && req.headers.has("authorization") && !isLivePath && !isPublicProxyOp) {
       if (req.method === "POST") {
         const payload = await readLimited(req, MAX_BODY, lease);
         if ("refused" in payload) return refuse(413, "too-costly", "Request body too large");
@@ -533,14 +542,14 @@ export function createFhirRouter(d: FhirRouteDeps) {
 
     const binaryRead = (req.method === "GET" || req.method === "HEAD") && /^\/fhir\/Binary(?:\/|$)/.test(url.pathname);
     const checkAnonGetSearchRate = (): Response | undefined => {
-      if (req.method !== "GET" || binaryRead) return undefined;
+      if ((req.method !== "GET" && !isReadOnlyPost) || binaryRead) return undefined;
       const isExpensiveSearch =
         Boolean(url.search) ||
         /\/\$/.test(url.pathname) ||
         /\/_history(?:\/|$)/.test(url.pathname) ||
         /^\/fhir\/[A-Z][A-Za-z]+\/?$/.test(url.pathname);
       if (!isExpensiveSearch) return undefined;
-      const cost = /(?:^|[?&])(?:_content|_text|_filter)=/i.test(url.search) ? 2 : 1;
+      const cost = pageOp?.[2] === "render" ? 6 : /(?:^|[?&])(?:_content|_text|_filter)=/i.test(url.search) ? 2 : 1;
       const verdict = searchRateLimit.check(reqIp, cost, { hasForwardingHeaders });
       return verdict.allowed ? undefined : throttled("Too many search requests; please retry shortly.", verdict.retryAfterSec);
     };
@@ -599,7 +608,7 @@ export function createFhirRouter(d: FhirRouteDeps) {
         return scoped.handle(req, claim && "Practitioner/" + claim.id, claim?.method);
       }
       p = await d.auth.principal(req);
-      if (!scoped && !p.practitioner) {
+      if (!p.practitioner) {
         const limited = checkAnonGetSearchRate();
         if (limited) return limited;
       }
@@ -1032,7 +1041,82 @@ export function createFhirRouter(d: FhirRouteDeps) {
           return refuse(500, "exception", `The ${pageOp[2]} could not be checked, so it was refused; nothing was saved`);
         }
       }
-      if (req.method === "POST" && /^[A-Z][A-Za-z]+(\/[A-Za-z0-9.-]{1,64})?\/\$validate(\?|$)/.test(path)) {
+      if (isValidateOp) {
+        if (d.native) {
+          const expectedType = path.slice(0, path.indexOf("/"));
+          const target =
+            json?.resourceType === "Parameters" && Array.isArray(json.parameter)
+              ? json.parameter.find((x: any) => x?.name === "resource")?.resource
+              : json;
+          const issues: Array<{ severity: string; code: string; diagnostics: string; expression?: string[] }> = [];
+          if (!target || typeof target !== "object" || target.resourceType !== expectedType) {
+            issues.push({
+              severity: "error",
+              code: "invalid",
+              diagnostics: `Expected a ${expectedType} resource to validate`,
+            });
+          } else {
+            try {
+              validateResource(target);
+            } catch (e: any) {
+              issues.push({ severity: "error", code: "invalid", diagnostics: e?.message ?? "Invalid FHIR resource" });
+            }
+            if (!issues.length && target.resourceType === "QuestionnaireResponse") {
+              const canonical = typeof target.questionnaire === "string" ? target.questionnaire.trim() : "";
+              if (!canonical) {
+                issues.push({
+                  severity: "error",
+                  code: "required",
+                  diagnostics: "QuestionnaireResponse.questionnaire is required",
+                  expression: ["QuestionnaireResponse.questionnaire"],
+                });
+              } else {
+                const [qUrl, qVer] = canonical.split("|");
+                const query = qVer
+                  ? `Questionnaire?url=${encodeURIComponent(qUrl)}&version=${encodeURIComponent(qVer)}`
+                  : `Questionnaire?url=${encodeURIComponent(qUrl)}`;
+                const bundle = await d.read(query).catch(() => undefined);
+                const form = bundle?.entry?.[0]?.resource;
+                if (!form) {
+                  issues.push({
+                    severity: "error",
+                    code: "not-found",
+                    diagnostics: `Questionnaire not found: ${canonical}`,
+                    expression: ["QuestionnaireResponse.questionnaire"],
+                  });
+                } else {
+                  const ctx = p.practitioner ? { user: { resourceType: "Practitioner", id: p.practitioner } } : {};
+                  try {
+                    const state = applyCalculated(form, stateFromResponse(form, target), ctx);
+                    const env = fillEnv(form, state, ctx);
+                    const errs = validateState(form, state, env, { partial: target.status === "in-progress" });
+                    for (const err of errs) {
+                      issues.push({
+                        severity: "error",
+                        code: "invalid",
+                        diagnostics: err.message,
+                        expression: [`QuestionnaireResponse.item.where(linkId = '${err.linkId}')`],
+                      });
+                    }
+                  } catch (e: any) {
+                    issues.push({
+                      severity: "error",
+                      code: "invalid",
+                      diagnostics: e?.message ?? "Form validation failed",
+                    });
+                  }
+                }
+              }
+            }
+          }
+          const resultOutcome = issues.length
+            ? { resourceType: "OperationOutcome", issue: issues }
+            : {
+                resourceType: "OperationOutcome",
+                issue: [{ severity: "information", code: "informational", diagnostics: "Validation successful" }],
+              };
+          return fhirResponse(resultOutcome, 200, new Headers({ "content-type": "application/fhir+json" }));
+        }
         body = text;
       } else if (req.method === "POST" && path === "Practitioner") {
         if (!d.auth.pickerAllowed) {

@@ -15,7 +15,7 @@
 
 import { NS } from "../model";
 import {sessionQuestionnaire, slotErrors} from "../connectathon/schedule";
-import { evaluate, itemExpression, optionsFrom, toAnswerValues, truthy, varsFor, type LaunchContext } from "./sdc";
+import { ExprError, evaluate, itemExpression, optionsFrom, toAnswerValues, truthy, varsFor, type LaunchContext } from "./sdc";
 
 // Conditional creates for page responses use their own identifier namespace.
 // The Composition subject identifies the owner. Only the server resolves its audience.
@@ -221,8 +221,9 @@ export function stateFromResponse(q: Questionnaire, qr: QuestionnaireResponse): 
       }
       const answers = matches.flatMap((m) => m.answer || []);
       if (answers.length) s.answers[key] = answers.map(({ item: _i, ...a }) => a);
-      const nested = matches.flatMap((m) => [...(m.item || []), ...(m.answer || []).flatMap((a) => a.item || [])]);
-      visit(childItems(d), nested, instancePrefix(key, 0));
+      answers.forEach((a, n) => visit(childItems(d), a.item, instancePrefix(key, n)));
+      // Preserve legacy direct children so an unanswered parent is reported on save.
+      for (const m of matches) if (m.item) visit(childItems(d), m.item, instancePrefix(key, 0));
     }
   };
   visit(q.item, qr.item, "");
@@ -266,14 +267,15 @@ function compare(a: Answer, ew: EnableWhen): boolean {
 export interface FillEnv { ctx: LaunchContext; qr: QuestionnaireResponse }
 export const fillEnv = (q: Questionnaire, s: FillState, ctx: LaunchContext = {}): FillEnv => ({ ctx, qr: { resourceType: "QuestionnaireResponse", questionnaire: canonicalOf(q), status: "in-progress", item: rawItems(q, s) } });
 /** The variables for an expression on this item (its sections' and its own variables included). */
-const varsAt = (q: Questionnaire, item: QItem, env: FillEnv) => varsFor(q, env.qr, env.ctx, [...(findItem(q, item.linkId)?.parents ?? []), item]);
+const varsAt = (q: Questionnaire, item: QItem, env: FillEnv, focus: QRItem | QuestionnaireResponse = env.qr) =>
+  varsFor(q, env.qr, env.ctx, [...(findItem(q, item.linkId)?.parents ?? []), item], focus);
 
 /** R4 enableWhen / enableBehavior, and SDC enableWhenExpression. Answers to a question that is itself hidden count as no answer. */
 export function isEnabled(q: Questionnaire, item: QItem, key: string, s: FillState, seen = new Set<string>(), env?: FillEnv): boolean {
   const expr = itemExpression(item, "enableWhenExpression");
   if (expr) {
     const e = env ?? fillEnv(q, s);
-    try { if (!truthy(evaluate(expr, e.qr, varsAt(q, item, e)))) return false; } catch { return false; }
+    if (!truthy(evaluate(expr, e.qr, varsAt(q, item, e)))) return false;
   }
   if (!item.enableWhen?.length) return true;
   if (seen.has(key)) return true;
@@ -307,8 +309,24 @@ const filled = (a: Answer) => { const v = valueOf(a); return v != null && (typeo
 
 /** Turn the fill state into QuestionnaireResponse items. Hidden questions and empty answers are left out. */
 export function buildItems(q: Questionnaire, s: FillState, env?: FillEnv, all = false): QRItem[] {
+  return projectItems(q, s, env, all);
+}
+
+interface Instance { item: QItem; key: string; row?: QRItem }
+
+// Record row objects before empty groups are omitted, preserving their original indices.
+function projectItems(q: Questionnaire, s: FillState, env?: FillEnv, all = false, instances?: Instance[]): QRItem[] {
+  // A removed repeated answer may leave descendants beyond the current array.
+  const nestedIndices = new Map<string, Set<number>>();
+  if (!all && !instances) for (const path of Object.keys(s.answers)) {
+    for (const match of path.matchAll(/#(\d+)\//g)) {
+      const parent = path.slice(0, match.index);
+      if (!nestedIndices.has(parent)) nestedIndices.set(parent, new Set());
+      nestedIndices.get(parent)!.add(Number(match[1]));
+    }
+  }
   const e = all ? undefined : env ?? (needsEnv(q) ? fillEnv(q, s) : undefined);
-  const visit = (defs: QItem[] | undefined, prefix: string): QRItem[] => {
+  const visit = (defs: QItem[] | undefined, prefix: string, row?: QRItem): QRItem[] => {
     const out: QRItem[] = [];
     for (const d of defs || []) {
       if (d.type === "display") continue;
@@ -317,16 +335,25 @@ export function buildItems(q: Questionnaire, s: FillState, env?: FillEnv, all = 
       if (d.type === "group") {
         const n = d.repeats ? instanceCount(s, key) : 1;
         for (let k = 0; k < n; k++) {
-          const item = visit(d.item, instancePrefix(key, k));
-          if (item.length) out.push({ linkId: d.linkId, ...(d.text ? { text: d.text } : {}), item });
+          const group: QRItem = { linkId: d.linkId, ...(d.text ? { text: d.text } : {}) };
+          group.item = visit(d.item, instancePrefix(key, k), d.repeats ? group : row);
+          if (group.item.length) out.push(group);
         }
         continue;
       }
-      const answers = (s.answers[key] || []).filter(filled);
-      const nested = visit(childItems(d), instancePrefix(key, 0));
-      if (!answers.length && !nested.length) continue;
-      const answer = answers.map((a, n) => (n === 0 && nested.length ? { ...a, item: nested } : a));
-      out.push({ linkId: d.linkId, ...(d.text ? { text: d.text } : {}), ...(answer.length ? { answer } : {}) });
+      instances?.push({ item: d, key, row });
+      const values = s.answers[key] || [];
+      const answer: Answer[] = [];
+      const indices = new Set(values.keys());
+      for (const n of nestedIndices.get(key) ?? []) indices.add(n);
+      for (const n of indices) {
+        const a = values[n];
+        if (instances && (!a || !filled(a))) continue;
+        const nested = visit(childItems(d), instancePrefix(key, n), row);
+        if (a && filled(a)) answer.push(nested.length ? { ...a, item: nested } : a);
+        else if (nested.length && !all && !instances) throw Error(`Answer “${d.text || key}” before its child questions`);
+      }
+      if (answer.length) out.push({ linkId: d.linkId, ...(d.text ? { text: d.text } : {}), answer });
     }
     return out;
   };
@@ -344,46 +371,56 @@ export function optionsOf(q: Questionnaire, item: QItem, env?: FillEnv): AnswerO
   const expr = itemExpression(item, "answerExpression");
   if (!expr) return item.answerOption || [];
   const e = env ?? { ctx: {}, qr: { resourceType: "QuestionnaireResponse", status: "in-progress" } as QuestionnaireResponse };
-  try { return optionsFrom(evaluate(expr, e.qr, varsAt(q, item, e))) as AnswerOption[]; } catch { return []; }
+  return optionsFrom(evaluate(expr, e.qr, varsAt(q, item, e)));
 }
 
-/** A question's answer key in a form without repeating sections (the first instance of each section). */
-const keyOfItem = (q: Questionnaire, linkId: string) => [...(findItem(q, linkId)?.parents ?? []).map((p) => `${p.linkId}#0`), linkId].join("/");
+// A row is the local focus. Keep %resource bound to the full response and supply
+// the R4 root type so FHIRPath can resolve item.answer.value[x] on the row.
+function expressionAnswers(q: Questionnaire, env: FillEnv, { item, row }: Instance, expr: string) {
+  const focus = row ? { resourceType: "QuestionnaireResponse" as const, ...row } : env.qr;
+  return toAnswerValues(item.type, evaluate(expr, focus, varsAt(q, item, env, focus)));
+}
 
-/** The fill state with every calculatedExpression applied (twice, so a calculation may use another). */
 export function applyCalculated(q: Questionnaire, s: FillState, ctx: LaunchContext = {}): FillState {
-  const calc: { item: QItem; expr: string }[] = [];
-  walkItems(q.item, (i) => { const e = itemExpression(i, "calculatedExpression"); if (e && isQuestion(i)) calc.push({ item: i, expr: e }); });
-  if (!calc.length) return s;
+  let count = 0;
+  walkItems(q.item, i => { if (itemExpression(i, "calculatedExpression")) count++; });
+  if (!count) return s;
   const out: FillState = { answers: { ...s.answers }, groups: s.groups };
-  for (let round = 0; round < 2; round++) {
-    const env = fillEnv(q, out, ctx);
-    for (const { item, expr } of calc) {
-      const key = keyOfItem(q, item.linkId);
-      let vals: Answer[] = [];
-      try { vals = toAnswerValues(item.type, evaluate(expr, env.qr, varsAt(q, item, env))); } catch { vals = []; }
-      if (vals.length) out.answers[key] = item.repeats ? vals : vals.slice(0, 1); else delete out.answers[key];
+  for (let round = 0; round <= count; round++) {
+    const raw = fillEnv(q, out, ctx);
+    const instances: Instance[] = [];
+    const item = projectItems(q, out, raw, false, instances);
+    const env = { ctx, qr: { ...raw.qr, item } };
+
+    let changed = false;
+    for (const x of instances) {
+      const expr = itemExpression(x.item, "calculatedExpression");
+      if (!expr) continue;
+      const vals = expressionAnswers(q, env, x, expr);
+      const next = x.item.repeats ? vals : vals.slice(0, 1);
+      if (JSON.stringify(next) === JSON.stringify(out.answers[x.key] ?? [])) continue;
+      changed = true;
+      if (next.length) out.answers[x.key] = next;
+      else delete out.answers[x.key];
     }
+    if (!changed) return out;
   }
-  return out;
+  throw Error("Calculated expressions did not converge (possible cycle)");
 }
 
-/**
- * SDC pre-population ($populate): the form's own initial values, then each initialExpression evaluated
- * against the launch context (%issue, %user, %space), then the calculations.
- */
 export function populateState(q: Questionnaire, ctx: LaunchContext, base: FillState = initialState(q)): FillState {
   const s: FillState = { answers: { ...base.answers }, groups: { ...base.groups } };
-  const env = fillEnv(q, s, ctx);
-  walkItems(q.item, (i) => {
+  const instances: Instance[] = [];
+  const item = projectItems(q, s, undefined, true, instances);
+  const env: FillEnv = { ctx, qr: { resourceType: "QuestionnaireResponse", questionnaire: canonicalOf(q), status: "in-progress", item } };
+  for (const x of instances) {
+    const i = x.item;
     const expr = itemExpression(i, "initialExpression");
-    if (!expr || !isQuestion(i)) return;
-    let vals: Answer[] = [];
-    try { vals = toAnswerValues(i.type, evaluate(expr, env.qr, varsAt(q, i, env))); } catch { vals = []; }
-    // A value for a choice question is matched against its options (by code, then by label).
+    if (!expr) continue;
+    let vals = expressionAnswers(q, env, x, expr);
     if (i.type === "choice" || i.type === "open-choice") vals = vals.map((v) => toAnswer(i, v.valueString ?? v.valueCoding ?? valueOf(v)) ?? v);
-    if (vals.length) s.answers[keyOfItem(q, i.linkId)] = i.repeats ? vals : vals.slice(0, 1);
-  });
+    if (vals.length) s.answers[x.key] = i.repeats ? vals : vals.slice(0, 1);
+  }
   return applyCalculated(q, s, ctx);
 }
 
@@ -421,17 +458,24 @@ export function validateState(q: Questionnaire, s: FillState, env?: FillEnv, opt
       // A choice answer must be one of the choices (answerOption or answerExpression); "choice or other" also takes text.
       if (d.type === "choice" || d.type === "open-choice") {
         const opts = optionsOf(q, d, e);
-        if (opts.length) for (const a of answers) {
-          if (d.type === "open-choice" && !a.valueCoding) continue;
-          const hit = opts.some((o) => sameAnswer(a, optionAnswer(o)) || (a.valueCoding != null && o.valueString != null && o.valueString === (a.valueCoding.display ?? a.valueCoding.code)) || (a.valueString != null && optionLabel(o) === a.valueString));
+        if (opts.length || itemExpression(d, "answerExpression")) for (const a of answers) {
+          if (d.type === "open-choice" && a.valueString != null) continue;
+          const hit = opts.some((o) => sameAnswer(a, optionAnswer(o)));
           if (!hit) errs.push({ key, linkId: d.linkId, label, message: `“${answerText(a)}” is not one of the choices for “${label}”` });
         }
       }
-      any = visit(childItems(d), instancePrefix(key, 0)) || any;
+      const values = s.answers[key] || [];
+      for (let n = 0; n < values.length; n++) {
+        if (filled(values[n])) visit(childItems(d), instancePrefix(key, n));
+      }
     }
     return any;
   };
-  visit(q.item, "");
+  try { visit(q.item, ""); }
+  catch (err) {
+    if (!(err instanceof ExprError)) throw err;
+    errs.push({ key: "", linkId: "", label: formTitle(q), message: err.message });
+  }
   if (!options.partial && sessionQuestionnaire(q)) errs.push(...slotErrors(s.answers));
   return errs;
 }

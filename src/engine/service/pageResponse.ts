@@ -1,7 +1,9 @@
 import type { SQL, TransactionSQL } from "bun";
 import { createHash } from "node:crypto";
 import { archiveRoot } from "../../wiki/archive";
-import { spaceOf, isPageSubmission, pageSubmissionSystem, stateFromResponse, validateState } from "../../forms/model";
+import { spaceOf, isPageSubmission, pageSubmissionSystem, type Questionnaire, type QuestionnaireResponse } from "../../forms/model";
+import { validateResponse } from "../../forms/validateResponse";
+import { hasExpressions } from "../../forms/sdc";
 import { collectionExtension, responseCollection, isSharedDocument, type Collection } from "../../forms/collection";
 import { answerScope } from "../access/collections";
 import { executeCommand } from "../commit";
@@ -23,6 +25,20 @@ import type { IssueWriter } from "./issueWriter";
 
 const missing = () => new SearchError("Page or response unavailable", 404);
 const invalid = () => new SearchError("Expected a submission to one collection or a new document on one page", 422);
+
+export async function validatedPageItems(tx: TransactionSQL, actor: string, q: Questionnaire, qr: QuestionnaireResponse) {
+  let user = { resourceType: "Practitioner", id: actor.slice("Practitioner/".length) };
+  if (hasExpressions(q)) {
+    const [row] = await tx`select v.body from resource r join revision v on r.key=v.key and v.version=r.current_version
+      where r.key=${actor} and not r.deleted`;
+    if (row) user = parseResource(row.body);
+  }
+  try {
+    return validateResponse(q, qr, { user }, qr.status === "in-progress");
+  } catch (err) {
+    throw new SearchError((err as Error).message, 422);
+  }
+}
 
 export async function pageResponse(db: SQL, ctx: IssueWriter, req: Request, path: string) {
   const create = req.method === "POST";
@@ -138,13 +154,14 @@ export async function pageResponse(db: SQL, ctx: IssueWriter, req: Request, path
         if (!document && prior.author?.reference !== ctx.actor)
           throw new SearchError("Only the author can amend a response", 403);
       }
+      const items = await validatedPageItems(tx, ctx.actor, q, qr);
       const event = proposalEvent(q);
       if (event) {
         // Lock the exact published pages through commit so cancellation and
         // submission have a single order, even with a stale form in the browser.
         const schedule = latest.record && scheduleOn(latest.record.resource);
         if (schedule?.event !== event) throw invalid();
-        const fields = qr.item?.filter((i: any) => i.linkId === "tracks");
+        const fields = items?.filter((i: any) => i.linkId === "tracks");
         const choices = fields?.[0]?.answer;
         const reject = () =>
           new SearchError("Select available tracks for this event. Reload the list if a track changed.", 422);
@@ -173,8 +190,6 @@ export async function pageResponse(db: SQL, ctx: IssueWriter, req: Request, path
           choices[refs.indexOf(row.key)] = { valueReference: { reference: row.key, display: track.title } };
         }
       }
-      const problems = validateState(q, stateFromResponse(q, qr), undefined, { partial: document });
-      if (problems.length) throw new SearchError(problems[0].label + " — " + problems[0].message, 422);
       return () => {
         const target = create ? "urn:uuid:" + crypto.randomUUID() : path;
         const resource = {
@@ -186,7 +201,7 @@ export async function pageResponse(db: SQL, ctx: IssueWriter, req: Request, path
           authored: new Date().toISOString(),
           questionnaire: qr.questionnaire,
           status: qr.status,
-          item: qr.item,
+          ...(items && { item: items }),
         };
         return {
           resourceType: "Bundle",

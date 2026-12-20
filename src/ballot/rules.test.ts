@@ -116,3 +116,19 @@ test("a registered voter can return and revise an overall vote without issue vot
   expect(position(final[0])).toBe("abstain");
   expect(final[0].votes).toEqual([]);
 });
+
+test("a follower's direct vote elsewhere takes priority over a later copied negative", () => {
+  const rows = pool();
+  const other = { ...r, id: "z-other" };
+  const registration = { ...rows[1], id: "other-two", round: other.id };
+  rows.push(revise(other, [registration], "two", now, "affirmative", a));
+  rows[0] = revise(r, rows, "one", now, "affirmative");
+  rows[1] = revise(r, rows, "two", now, "follow", undefined, rows[0].id);
+  rows[0] = revise(r, rows, "one", now, "negative", a);
+  const feedback = new Map([[a.id, a]]);
+  const [source, follower] = closePositions(r, rows, feedback, close);
+  expect(position(source)).toBe("negative");
+  expect(follower.votes).toEqual([]);
+  expect(position(follower)).toBe("affirmative");
+  expect(closePositions(other, rows, feedback, close)[0].votes).toEqual(rows[3].votes);
+});

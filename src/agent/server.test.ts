@@ -180,4 +180,32 @@ test("Security #3 CSRF: POST /auth/agent-tokens rejects same-site, cross-origin,
   expect((await post({ "content-type": "text/plain", origin: "https://stoke.exe.xyz", "sec-fetch-site": "same-origin", cookie: "stoke_session=x" })).status).toBe(415);
   // Valid same-origin JSON request -> 201
   expect((await post({ "content-type": "application/json", origin: "https://stoke.exe.xyz", "sec-fetch-site": "same-origin", cookie: "stoke_session=x" })).status).toBe(201);
+
+  // H26: Behind TLS reverse proxy (http:// internal URL + x-forwarded-proto: https + allowedOrigin) -> 201
+  const behindProxy = agentAuth({
+    store: memoryAgentTokenStore(),
+    upstream: "http://127.0.0.1:1",
+    pepper: "pepper-secret",
+    allowedOrigin: "https://stoke.exe.xyz",
+    deny: (s, m) => Object.assign(new Error(m), { status: s }),
+    read: async () => undefined,
+    resolveForm: async () => undefined,
+    practitionerName: async () => "Ada",
+  });
+  const proxied = await behindProxy.route(
+    new Request("http://127.0.0.1:3000/auth/agent-tokens", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        origin: "https://stoke.exe.xyz",
+        "sec-fetch-site": "same-origin",
+        "x-forwarded-proto": "https",
+        "x-forwarded-host": "stoke.exe.xyz",
+        cookie: "stoke_session=x",
+      },
+      body: JSON.stringify({ scope: "account" }),
+    }),
+    "u-ada",
+  );
+  expect(proxied.status).toBe(201);
 });

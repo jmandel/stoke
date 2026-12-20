@@ -100,8 +100,8 @@ async function perform(id: string, user: string, params: any, { read, send }: IO
       }
     }
     const rowsAtClose = await appointmentRows(read);
-    const seats = appointmentsAt(rowsAtClose, Date.now());
-    if (round.schedule && !owned(seats, user).some(r => r.code === "coordinator"))
+    const seats = appointmentsAt(rowsAtClose, Date.parse(round.ends));
+    if (round.schedule && !owned(appointmentsAt(rowsAtClose, Date.now()), user).some(r => r.code === "coordinator"))
       throw new BallotError(403, "A current ballot coordinator appointment is required.");
     for (const s of pool) authorized(s, seats);
     let closed;
@@ -119,7 +119,7 @@ async function perform(id: string, user: string, params: any, { read, send }: IO
         ...s,
         policy: round.schedule?.policy || "Demo 1",
         returnVersion: original.meta.versionId,
-        sourceVersion: s.follows ? current.get(s.follows).meta.versionId : undefined,
+        sourceVersion: s.follows ? current.get(s.follows)?.meta.versionId : undefined,
       };
       writes.push(put(response(frozen, user, at, true)), put(response(frozen, user, at), original));
     }
@@ -155,11 +155,17 @@ async function perform(id: string, user: string, params: any, { read, send }: IO
       throw new BallotError(409, "Review the current issue before voting.");
     issues.push(taskToIssue(task));
   }
-  const seatRows = await appointmentRows(read);
+  // The authenticated member and confirmed registration above own the
+  // frozen return even after the appointment expires or is reassigned.
+  const adjusting = round.phase === "reconciling" && mine.returnVersion &&
+    (action === "withdraw" || action === "retract");
+  const seatRows = adjusting ? undefined : await appointmentRows(read);
   const commit = Date.now();
-  const seats = appointmentsAt(seatRows, commit);
-  authorized(mine, seats);
-  if (source) authorized(source, seats);
+  if (seatRows) {
+    const seats = appointmentsAt(seatRows, commit);
+    authorized(mine, seats);
+    if (source) authorized(source, seats);
+  }
   const index = submissions.indexOf(mine);
   let next = mine;
   try {
@@ -213,16 +219,14 @@ export async function ballotAccess(user: string, read: IO["read"], issue = false
   const roles = owned(seats, user);
   const eligible: string[] = [];
   const voters = roles.filter(r => r.code === "voter");
-  if (!issue && !voters.length) return { roles, eligible };
   const orgs = new Set(voters.filter(r => r.organization).map(r => r.organization));
   const rows = (await registrations(read)).filter(q => !q.id.endsWith("-close"))
     .map(q => ({ ...submission(q), version: q.meta.versionId, authored: q.authored }));
   const relevant = issue ? issueRows(user, rows) : rows;
-  if (voters.length) {
-    for (const s of relevant) {
-      if ((s.member === user || (s.organization && orgs.has(s.organization))) && activeSeat(s, seats))
-        eligible.push(s.id);
-    }
+  for (const s of relevant) {
+    const ownReturn = s.member === user && s.returnVersion;
+    if (ownReturn || ((s.member === user || (s.organization && orgs.has(s.organization))) && activeSeat(s, seats)))
+      eligible.push(s.id);
   }
   return issue ? { roles, eligible, rows: relevant } : { roles, eligible };
 }
