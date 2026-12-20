@@ -424,3 +424,22 @@ test("C6 M-1: merging 60,000 answers does not block", () => {
   expect(performance.now() - start).toBeLessThan(1000); // about 80 ms; was 15.9 s
   expect(merged).toEqual([y, x, ...rest, { valueString: "room" }, { valueString: "saved" }]);
 });
+
+test("C7-01 & C7-02: repetitive long single lines and accented/combining/ZWJ words merge cleanly", () => {
+  for (const n of [240, 1000]) {
+    const parts = Array.from({ length: n }, (_, i) => `sec-${i % 10}-payload-abcdefghij`);
+    const base = parts.join(" | ");
+    const aParts = [...parts]; aParts[5] = "EDIT_A";
+    const bParts = [...parts]; bParts[n - 5] = "EDIT_B";
+    const want = [...parts]; want[5] = "EDIT_A"; want[n - 5] = "EDIT_B";
+    expect(merge3(base, aParts.join(" | "), bParts.join(" | "))).toBe(want.join(" | "));
+    expect(mergeCopies(base, aParts.join(" | "), bParts.join(" | "))).toBe(want.join(" | "));
+  }
+  expect(mergeCopies("Plan ", "Plan café", "Plan côté")).toBe("Plan café côté");
+  expect(mergeCopies("Plan ", "Plan été", "Plan école")).toBe("Plan été école");
+  expect(mergeCopies("Plan ", "Plan e\u0301", "Plan beta")).toBe("Plan e\u0301 beta");
+  const zwj = mergeCopies("Plan ", "Plan 👩‍💻", "Plan 👩‍🔬");
+  expect(zwj.isWellFormed()).toBe(true);
+  expect(zwj).toContain("👩‍💻");
+  expect(zwj).toContain("👩‍🔬");
+});

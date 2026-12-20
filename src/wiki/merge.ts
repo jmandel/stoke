@@ -62,7 +62,7 @@ export function textDiff(a: string, b: string, work = { left: WORK }, divide = t
       if (op === diff.DELETE) gone += text;
       else if (op === diff.INSERT) added += text;
       else {
-        out.push(...textDiff(gone, added, work, false), [op, text]);
+        out.push(...textDiff(gone, added, work, gone.length < x.length || added.length < y.length), [op, text]);
         gone = added = "";
       }
     }
@@ -172,6 +172,7 @@ function keeps(base: string, made: diff.Diff[], after: diff.Diff[]): boolean {
 }
 
 const LETTER = /^[\p{L}\p{N}_]/u;
+const WORDS = new Intl.Segmenter("und", { granularity: "word" });
 
 /**
  * Merge two copies of one live document that both descend from `base`, where nobody can say which typing
@@ -183,8 +184,8 @@ export function mergeCopies(base: string, a: string, b: string): string {
   if (keeps(base, textDiff(base, a), ab)) return b;
   if (keeps(base, textDiff(base, b), ab.map(([op, text]): diff.Diff => [-op as diff.Diff[0], text]))) return a;
   const { encode, token, full } = alphabet();
-  // Whole code points: halves of two emoji must not be merged into one broken character.
-  const [x, y, z] = [base, a, b].map((text) => encode(text.match(/\w+|\s|[^\w\s]/gu) ?? []));
+  // Whole Unicode words/graphemes: accented words, combining marks, and compound emoji stay intact.
+  const [x, y, z] = [base, a, b].map((text) => encode(Array.from(WORDS.segment(text), (s) => s.segment)));
   if (full()) return merge3(base, a, b);
   // Which base word each word is (-1: none), and where each base word now is (-1: gone).
   const fromBase = (text: string) => {
@@ -216,7 +217,7 @@ export function mergeCopies(base: string, a: string, b: string): string {
       if (p < 0 || (op === diff.DELETE ? inB : inA).at[p] >= 0) {
         const word = token(s[k]);
         // Words that only the merge brought together stay separate words.
-        if (/^\w/.test(last) && /^\w/.test(word) || side * op < 0 && LETTER.test(last) && LETTER.test(word)) out += " ";
+        if (LETTER.test(last) && LETTER.test(word)) out += " ";
         out += last = word;
         side = op;
       }

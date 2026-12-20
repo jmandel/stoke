@@ -710,4 +710,17 @@ describe("wikiOps Cycle 2 regressions", () => {
     put(structuredPage(answers()));
     expect((await ops.docSeed("Composition/m1-draft"))?.repeats).toEqual({ notes: false, tags: true, status: false });
   });
+
+  test("C7-03: $tick preserves id/extensions on prose answers", async () => {
+    const { ops, put, resources } = makeStore();
+    put(form);
+    const data = answers({ notes: "- [ ] Item A" });
+    data.qr.item[0].answer[0] = { id: "ans-1", valueString: "- [ ] Item A", extension: [{ url: "https://example.org/x", valueString: "keep" }] };
+    const page = structuredPage(data);
+    page.extension.push(action("Item A"));
+    put(page);
+    await ops.tickItem("m1", tick("item-1"), actor);
+    const saved = dataOn(resources.get("Composition/m1"))!.qr.item[0].answer[0];
+    expect(saved).toEqual({ id: "ans-1", valueString: "- [x] Item A", extension: [{ url: "https://example.org/x", valueString: "keep" }] });
+  });
 });

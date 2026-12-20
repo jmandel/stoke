@@ -71,7 +71,10 @@ function editPage(resource: any, edit: (md: string) => string | undefined): any 
   const before = page.before && apply(page.before), after = page.after && apply(page.after);
   for (const item of page.data.qr.item ?? []) {
     const text = item.answer?.[0]?.valueString;
-    if (isProse(item) && typeof text === "string") item.answer[0] = { valueString: apply(text) };
+    if (isProse(item) && typeof text === "string") {
+      const next = apply(text);
+      if (next !== text) item.answer[0] = { ...item.answer[0], valueString: next };
+    }
   }
   if (!changed) return undefined;
   return applyData({ ...rest, section: fhirSections(structuredToSections(page.data, before, after)) }, page.data);
