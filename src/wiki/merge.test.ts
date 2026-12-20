@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import * as Y from "yjs";
-import { IDLE_MS, MAX_MS, MIN_GAP_MS, applyEdits, checkpointDue, keepsAnswers, keepsChanges, leaderOf, merge3, mergeAnswers, threeWay } from "./merge";
+import { IDLE_MS, MAX_MS, MIN_GAP_MS, applyEdits, checkpointDue, keepsAnswers, keepsChanges, leaderOf, merge3, mergeAnswers, threeWay, mergeCopies } from "./merge";
 import { applyToText, mergeStructuredFields, seedDoc, snapshotStructuredFields } from "./coedit";
 import { richFieldUrl, type StructuredData } from "./structured";
 import { fieldAnswers, seedStructuredDoc } from "./structuredDoc";
@@ -267,4 +267,19 @@ test("C3 H3: a snapshot keeps another save's changes only if none was undone or 
   expect(keepsAnswers(v("a"), v("a", "b"), v("b", "c"))).toBe(true);
   expect(keepsAnswers(v("a"), v("a", "b"), v("a"))).toBe(false);
   expect(keepsAnswers(v("a", "b"), v("a"), v("a", "b"))).toBe(false);
+});
+
+test("C4 H3: two copies of one document merge from what they share, so shared typing isn't repeated", () => {
+  for (const [base, a, b, want] of [
+    ["Intro", "Intro typed", "Intro typed more", "Intro typed more"],
+    ["Intro", "Intro typed", "Intro", "Intro typed"],
+    ["", "typed", "typed more", "typed more"],
+    ["Intro\n\nold", "Intro typed\n\nold", "Intro typed more", "Intro typed more"],
+    ["First part.\n\nSecond part", "Title\n\nFirst part.\n\nSecond part typed", "Second part typed more", "Title\n\nSecond part typed more"],
+    ["one two three", "one three", "one two three four", "one three four"],
+    ["- [ ] a\n- [ ] b", "- [ ] a!\n- [ ] b", "- [x] a\n- [ ] b", "- [x] a!\n- [ ] b"],
+  ]) {
+    expect([base, a, b, mergeCopies(base, a, b)]).toEqual([base, a, b, want]);
+    expect([base, b, a, mergeCopies(base, b, a)]).toEqual([base, b, a, want]);
+  }
 });

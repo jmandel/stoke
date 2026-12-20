@@ -356,6 +356,11 @@ describe("CoSession Cycle 2 regressions", () => {
     for (const how of ["page", "server"] as const) {
       expect(fieldsOf([seven], [], { type: "boolean" }, how)).toBe("no longer fits");
       expect(fieldsOf([seven], [], { type: "integer" }, how)).toEqual([seven]);
+      // C4 M2: limits that the form sets now.
+      expect(fieldsOf([{ valueString: "older" }], [], { type: "string", maxLength: 3 }, how)).toBe("no longer fits");
+      expect(fieldsOf([a, { valueString: "older" }], [a], { type: "string", repeats: true, maxLength: 3 }, how)).toBe("no longer fits");
+      expect(fieldsOf([a, b], [], { type: "string", repeats: true, maxLength: 3 }, how)).toEqual([a, b]);
+      expect(fieldsOf([{ valueUri: "example" }], [], { type: "url" }, how)).toBe("no longer fits");
       expect(fieldsOf([a, b], [a], { type: "string" }, how)).toBe("no longer fits");
       expect(fieldsOf([a, b], [], { type: "string", repeats: true }, how)).toEqual([a, b]);
       expect(fieldsOf([a], [], { type: "choice", answerOption: [b] }, how)).toBe("no longer fits");
@@ -422,6 +427,35 @@ describe("CoSession Cycle 2 regressions", () => {
       expect(s.base.ref).toBe("Composition/p1-draft/_history/3");
       expect(x(s.savedFields)).toEqual(value(2));
       expect(s.isDirty()).toBe(false);
+    });
+
+    test("C4 H3: it reports its save to the room over the connection its typing went over", async () => {
+      const reports = (ws: any) => ws.sent.map((b: Uint8Array) => decodeWsFrame(b)).flatMap((f: any, i: number) => (f?.kind === "meta" ? [[i, f.meta]] : []));
+      const run = async (meanwhile: (s: any, ws: any) => void) => {
+        const s = session("Base");
+        const { ws } = join(s, "Base");
+        s.page = pageWith(data(0));
+        ws.sent = [];
+        (globalThis as any).fetch = async () => {
+          meanwhile(s, ws);
+          return Response.json({ ...stored(data(1), "2"), id: "p1-draft" });
+        };
+        s.text.insert(4, " typed");
+        await s.checkpoint();
+        return { s, ws };
+      };
+      const { s, ws } = await run(() => {});
+      const saved = { type: "checkpoint", base: "Composition/p1-draft/_history/2" };
+      expect(reports(ws).map((r: any) => r[1])).toEqual([saved]);
+      expect(decodeWsFrame(ws.sent[0])).toMatchObject({ kind: "sync", subtag: WS_SYNC_UPDATE });
+      // After a full sync it says so again, in case the room refused some of it before.
+      ws.sent = [];
+      ws.receive(encodeWsSync(WS_SYNC_STEP1, Y.encodeStateVector(new Y.Doc())));
+      expect(reports(ws)).toEqual([[1, saved]]);
+      // On another connection nothing is sure until that sync.
+      const lost = await run((s2) => { s2.ws = sockets.at(-1); s2.joined = false; });
+      expect(reports(lost.ws)).toEqual([]);
+      s.lineage = "other";
     });
 
     test("it sends its typing to the room first, and waits for a lost connection", async () => {

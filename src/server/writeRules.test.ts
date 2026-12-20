@@ -4,7 +4,11 @@ import { canonicalOf, EXT_FORM, type Questionnaire } from "../forms/model";
 import { SDC } from "../forms/sdc";
 import { attendanceText } from "../wiki/attendance";
 import { responseFor } from "../wiki/attendance-fhir";
-import { SYS_SPACE_KEY } from "../model";
+import { EXT, SYS_SPACE_KEY, fieldSetToBasic, issueToTask, joinTracker, spaceToGroup, trackerToBasic, workflowToBasic } from "../model";
+import { CAT_EXT_GROUP } from "../connectathon/model";
+import { BASIC } from "../workflow/templates";
+import { workflowServer } from "../workflow/server";
+import { Denied } from "./auth";
 import { CS_WIKI, EXT_PAGE } from "../wiki/model";
 import { createWritePipeline, MAX_BUNDLE_ENTRIES, type Write } from "./writeRules";
 
@@ -178,4 +182,40 @@ test("C3 M3: a Bundle has a limited number of entries, except in an import", asy
   // Past the limit check, this pipeline takes only transactions.
   expect(await write(MAX_BUNDLE_ENTRIES)).toBe(400);
   expect(await write(MAX_BUNDLE_ENTRIES + 1, "import")).toBe(400);
+});
+
+test("C4 M-2: moving an issue to another space needs authority in the space it is in", async () => {
+  const tracker = joinTracker({ id: "tr", key: "T", name: "T", counter: 1, workflow: BASIC.workflow.id, fieldSet: BASIC.fieldSet.id }, BASIC.workflow, BASIC.fieldSet);
+  const group = (id: string, lead: string, member: string) => ({
+    ...spaceToGroup({ id, key: id.toUpperCase(), name: id, description: "", lead, color: "", trackers: ["tr"], members: [] } as any),
+    member: [{ entity: { reference: "Practitioner/" + member } }, { entity: { reference: "Practitioner/co-" + id }, extension: [{ url: CAT_EXT_GROUP.memberRole, valueCode: "lead" }] }],
+  });
+  const stored: Record<string, any> = {
+    "Group/a": group("a", "lead-a", "member-a"), "Group/b": group("b", "lead-b", "member-b"),
+    "Group/stoke-issue-admins": { resourceType: "Group", id: "stoke-issue-admins", actual: true, type: "practitioner", active: true, member: [{ entity: { reference: "Practitioner/admin" } }] },
+    "Basic/tr": trackerToBasic(tracker), [`Basic/${BASIC.workflow.id}`]: workflowToBasic(BASIC.workflow), [`Basic/${BASIC.fieldSet.id}`]: fieldSetToBasic(BASIC.fieldSet),
+  };
+  const read = async (path: string) => structuredClone(stored[path]);
+  const deny = (status: number, message: string, code?: string) => new Denied(status, message, code);
+  const workflows = workflowServer({ read, readCached: read, deny, send: async () => Response.json({}), practitionerName: async () => "P" } as any);
+  const pipeline = createWritePipeline({
+    read, readCached: read, getAgents: () => ({ guard() {} }), getWorkflows: () => workflows, getLive: () => ({ docs: { contributorsOf: () => [] } }),
+  } as any);
+  const task = (space: string) => ({ ...issueToTask({
+    id: "t1", key: "T-1", tracker: "tr", space, summary: "S", description: "", type: "task", status: "todo", done: false,
+    priority: "urgent", labels: [], links: [], fields: {}, created: "2026-01-01", updated: "2026-01-01", reporter: "someone",
+  } as any, tracker), id: "t1", meta: { versionId: "1" } });
+  const move = (who: string | undefined, from: string, to: string, method?: string, edit?: (r: any) => void) => {
+    const resource = task(to);
+    edit?.(resource);
+    const w: any = { method: "PUT", type: "Task", id: "t1", resource, current: task(from), importer: method === "import" };
+    return pipeline.check(w, who, [w], [], undefined).then(() => "ok", (e: any) => (e.status === 403 && /move it to another space/.test(e.message) ? "refused" : String(e.message)));
+  };
+  for (const who of ["lead-a", "co-a", "member-a", "member-b", "someone"]) expect([who, await move(who, "b", "a")]).toEqual([who, "refused"]);
+  for (const who of ["lead-b", "co-b", "admin"]) expect([who, await move(who, "b", "a")]).toEqual([who, "ok"]);
+  expect(await move("importer", "b", "a", "import")).toBe("ok");
+  // Taking it out of its space is the first half of the same move. Other edits stay open.
+  const unowned = (r: any) => { r.extension = r.extension.filter((e: any) => e.url !== EXT.issueSpace); };
+  expect(await move("lead-a", "b", "b", undefined, unowned)).toBe("refused");
+  expect(await move("lead-a", "b", "b", undefined, (r) => { r.description = "Better title"; })).toBe("ok");
 });

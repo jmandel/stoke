@@ -104,7 +104,49 @@ export function keepsChanges(base: string, later: string, now: string): boolean 
   });
 }
 
-/** The same for one typed field's answers. */
+/**
+ * Merge two copies of one live document that both descend from `base`, where nobody can say which typing
+ * they already shared: what both hold was typed once (merge3 from `base` would repeat it), what only one
+ * of them holds stays, unless it is from `base` and the other removed it. Compares whole words.
+ */
+export function mergeCopies(base: string, a: string, b: string): string {
+  if (keepsChanges(base, a, b)) return b;
+  if (keepsChanges(base, b, a)) return a;
+  const ids = new Map<string, number>(), words: string[] = [];
+  // One character per distinct word or space, past the surrogates if need be, so fast-diff compares words.
+  const encode = (text: string) => (text.match(/\w+|\s|[^\w\s]/g) ?? []).map((w) => {
+    let id = ids.get(w);
+    if (id === undefined) { ids.set(w, (id = words.length)); words.push(w); }
+    return String.fromCharCode(id < 0xd800 ? id : id + 0x800);
+  }).join("");
+  const word = (c: string) => words[c.charCodeAt(0) < 0xd800 ? c.charCodeAt(0) : c.charCodeAt(0) - 0x800];
+  const [x, y, z] = [base, a, b].map(encode);
+  if (words.length > 0xf000) return merge3(base, a, b);
+  // Which base word each word is (-1: none), and which base words are still there.
+  const fromBase = (text: string) => {
+    const is = new Int32Array(text.length).fill(-1), kept = new Uint8Array(x.length);
+    let at = 0, p = 0;
+    for (const [op, s] of diff(x, text)) {
+      if (op === diff.EQUAL) for (let k = 0; k < s.length; k++) { is[at + k] = p + k; kept[p + k] = 1; }
+      if (op !== diff.DELETE) at += s.length;
+      if (op !== diff.INSERT) p += s.length;
+    }
+    return { is, kept };
+  };
+  const inA = fromBase(y), inB = fromBase(z);
+  let out = "", i = 0, j = 0;
+  for (const [op, s] of diff(y, z)) {
+    for (let k = 0; k < s.length; k++) {
+      const p = op === diff.DELETE ? inA.is[i + k] : op === diff.INSERT ? inB.is[j + k] : -1;
+      if (p < 0 || (op === diff.DELETE ? inB : inA).kept[p]) out += word(s[k]);
+    }
+    if (op !== diff.INSERT) i += s.length;
+    if (op !== diff.DELETE) j += s.length;
+  }
+  return out;
+}
+
+/** The same as `keepsChanges` for one typed field's answers. */
 export function keepsAnswers(base: any[], later: any[], now: any[]): boolean {
   const count = (xs: any[]) => {
     const out = new Map<string, number>();

@@ -590,6 +590,8 @@ export function createFhirRouter(d: FhirRouteDeps) {
     // history return many files in one response and cost more than other searches.
     const binaryRead = binaryPath && /^\/fhir\/Binary\/(?!_)[A-Za-z0-9.-]{1,64}$/.test(url.pathname);
     const binaryList = binaryPath && /^\/fhir\/Binary(?:\/[A-Za-z0-9.-]{1,64})?(?:\/_history)?\/?$/.test(url.pathname);
+    // The history of the whole system, or of a type, is as large: the system's includes file contents.
+    const wideHistory = reading && /^\/fhir\/(?:[A-Z][A-Za-z]+\/)?_history\/?$/.test(url.pathname);
     const checkAnonGetSearchRate = (): Response | undefined => {
       if ((!reading && !isReadOnlyPost) || binaryRead) return undefined;
       const isExpensiveSearch =
@@ -598,7 +600,7 @@ export function createFhirRouter(d: FhirRouteDeps) {
         /\/_history(?:\/|$)/.test(url.pathname) ||
         /^\/fhir\/[A-Z][A-Za-z]+\/?$/.test(url.pathname);
       if (!isExpensiveSearch) return undefined;
-      const cost = pageOp?.[2] === "render" || /\/\$validate$/.test(url.pathname) ? 6 : binaryList ? BINARY_LIST_COST : /(?:^|[?&])(?:_content|_text|_filter)=/i.test(url.search) ? 2 : 1;
+      const cost = pageOp?.[2] === "render" || /\/\$validate$/.test(url.pathname) ? 6 : binaryList || wideHistory ? BINARY_LIST_COST : /(?:^|[?&])(?:_content|_text|_filter)=/i.test(url.search) ? 2 : 1;
       const verdict = searchRateLimit.check(reqIp, cost, { hasForwardingHeaders });
       return verdict.allowed ? undefined : throttled("Too many search requests; please retry shortly.", verdict.retryAfterSec);
     };

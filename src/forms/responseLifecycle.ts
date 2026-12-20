@@ -9,6 +9,16 @@ const STATUS_NEXT: Record<string, string[]> = {
   amended: ["amended"],
 };
 
+// Answers on a page are either submitted at once and then amended, or one shared document that stays in
+// progress. A submission never starts as a draft, and a document is never submitted (pageResponse.ts).
+const PAGE_STATUS_NEXT: Record<string, string[]> = {
+  "in-progress": ["in-progress"],
+  completed: ["amended"],
+  amended: ["amended"],
+};
+
+/** A response, as far as its lifecycle goes. `identifier` marks one given on a page. */
+type ResponseStatus = Pick<QuestionnaireResponse, "status"> & Partial<Pick<QuestionnaireResponse, "identifier">>;
 export interface LifecycleProblem { message: string; at: "status" | "questionnaire" }
 
 /**
@@ -17,8 +27,8 @@ export interface LifecycleProblem { message: string; at: "status" | "questionnai
  */
 export function lifecycleProblem(
   form: Questionnaire | undefined,
-  next: Pick<QuestionnaireResponse, "status">,
-  prior: Pick<QuestionnaireResponse, "status"> | "unknown" | null,
+  next: ResponseStatus,
+  prior: ResponseStatus | "unknown" | null,
 ): LifecycleProblem | undefined {
   const closed: LifecycleProblem = { at: "questionnaire", message: "This form is no longer open for responses." };
   const open = form?.status === "active";
@@ -29,15 +39,28 @@ export function lifecycleProblem(
     }
     return;
   }
+  const page = isPageResponse(next);
   if (prior !== "unknown") {
-    const allowed = STATUS_NEXT[prior.status] ?? [];
+    if (isPageResponse(prior) !== page) {
+      return { at: "status", message: "A saved response can't become a page's response, or stop being one." };
+    }
+    const allowed = (page ? PAGE_STATUS_NEXT : STATUS_NEXT)[prior.status] ?? [];
     if (!allowed.includes(next.status)) {
       return { at: "status", message: `A ${prior.status} response can become ${allowed.join(" or ") || "nothing else"}, not ${next.status}` };
     }
   }
+  if (page) {
+    // Whatever is saved, only these can replace it. A document keeps its form after that is retired.
+    if (!["in-progress", "amended"].includes(next.status)) {
+      return { at: "status", message: `A saved page response can become in-progress or amended, not ${next.status}` };
+    }
+    return next.status === "amended" && !open ? closed : undefined;
+  }
   // Only submitting needs an open form. A draft can still be edited, and a submission amended.
   if (next.status === "completed" && !open) return closed;
 }
+
+const isPageResponse = (r: ResponseStatus) => isPageSubmission({ resourceType: "QuestionnaireResponse", ...r });
 
 /**
  * Which answer rules apply. A person's own draft is saved as it is, whatever it holds so far. A page's

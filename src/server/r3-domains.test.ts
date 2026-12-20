@@ -294,11 +294,16 @@ describe("Round 3 Red-Team & Agent/Native Fixes", () => {
     });
     let path = "";
     for (const method of ["GET", "HEAD"]) {
-      for (path of ["Binary", "Binary?_count=1000", "Binary/", "Binary/_history", "Binary/b1/_history", "Binary/b1/_history?_count=1000"]) {
+      for (path of ["Binary", "Binary?_count=1000", "Binary/", "Binary/_history", "Binary/b1/_history", "Binary/b1/_history?_count=1000",
+        "_history", "_history?_count=1000&_since=2026-01-01", "_history/", "Task/_history", "Patient/_history?_count=5"]) {
         charged.length = 0;
         const res = await router.proxy(new Request("https://stoke.example/fhir/" + path, { method }));
         expect([method, path, res.status, charged]).toEqual([method, path, 429, [[path, 20]]]);
       }
+      charged.length = 0;
+      path = "Task/t1/_history";
+      await router.proxy(new Request("https://stoke.example/fhir/" + path, { method }));
+      expect(charged).toEqual([[path, 1]]);
       charged.length = 0;
       path = "Binary/b1";
       await router.proxy(new Request("https://stoke.example/fhir/Binary/b1", { method }));

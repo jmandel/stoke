@@ -17,7 +17,7 @@ import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import {
   BASE_RE, CS_DOC, DOC_BURST, DOC_CODES, DOC_REFILL_MS, DOC_DISPLAY, DOC_MAX_BYTES, DOC_PARAMS, DOC_RE, LINEAGE_RE,
-  WS_SYNC_STEP1, WS_SYNC_STEP2, WS_SYNC_UPDATE,
+  WS_MSG_SYNC, WS_SYNC_STEP1, WS_SYNC_STEP2, WS_SYNC_UPDATE,
   decodeWsFrame, encodeWsAwareness, encodeWsMeta, encodeWsSync, fromBase64, toBase64,
   type DocCode,
 } from "../doc";
@@ -46,8 +46,10 @@ export const WS_MAX_PAYLOAD_BYTES = DOC_MAX_BYTES + 4096;
 const MAX_SEED_RETRIES = 4;
 const REPLAY_AWARENESS_MS = 12_000;
 const AUTH_REVERIFY_MS = 60_000;
-/** How often one save starts over because an editor's own newer save appeared meanwhile. */
-const MAX_STALE_RETRIES = 4;
+/** How soon a save looks again for typing that an editor's own newer save has and the room lacks. */
+const STALE_RETRY_MS = 500;
+/** How many earlier contents of a room are kept while it can't be saved. */
+const MAX_HELD = 4;
 const NON_RETRYABLE_STATUSES = new Set([401, 403, 404, 422]);
 const MAX_AWARENESS = 4_000, MAX_SOURCE = 100, ALLOW_MS = 30_000;
 const textEncoder = new TextEncoder();
@@ -75,23 +77,33 @@ export type DocSeed = (doc: string) => Promise<{
   base: string;
 } | undefined>;
 
-export type DocPersist = (doc: string, snap: {
+/** What a live room holds. */
+export interface RoomContent {
   title: string;
   markdown: string;
   structured: StructuredData | null;
   before?: string;
   after?: string;
+}
+
+export type DocPersist = (doc: string, snap: RoomContent & {
   base?: string;
-  /** The newest saved version that was already stored when this snapshot was taken (null: none is known). */
+  /** The newest save whose editor confirmed that the room has everything in it (null: none is known). */
   seen?: string | null;
+  /** What the room held at earlier attempts to save it. */
+  held?: RoomContent[];
+  /** Typing of an editor's newer save may never arrive: merge that save instead of answering `stale`. */
+  late?: boolean;
   lineage: string;
   contributors: string[];
   actor: DocPrincipal;
 }) => Promise<DocSaved | undefined>;
 
 export interface DocSaved {
-  /** Nothing was saved: an editor of this room saved this newer version, which the snapshot may predate. */
+  /** Nothing was saved: an editor of this room saved this newer version, and its typing hasn't arrived here. */
   stale?: string;
+  /** The save includes typing that the room never received: adding it there would repeat it when it arrives. */
+  late?: boolean;
   base: string;
   hash: string;
   mergedTitle?: string;
@@ -109,8 +121,14 @@ interface Session {
   approx: number;
   base?: string;
   hash?: string;
-  /** The newest saved version known to be older than the document (see DocPersist). */
+  /** The newest save whose editor confirmed that the document has everything in it (see DocPersist). */
   seen?: string;
+  /** Contents of the document at attempts to save it that failed or had to wait. */
+  held: RoomContent[];
+  /** Since when a newer save has been waiting for its typing to arrive. */
+  staleSince?: number;
+  /** What is saved has text that this document lacks: its editors must start over from that. */
+  outdated?: boolean;
   editors: Map<string, Editor>;
   sockets: Set<ServerWebSocket<DocWsData>>;
   active: number;
@@ -176,6 +194,8 @@ export function docService(d: Deps) {
   const contributors = new Map<string, { set: Set<string>; at: number }>();
   const allowed = new Map<string, number>();
   const buckets = new Map<string, { tokens: number; at: number }>();
+  /** Connections whose typing was refused and not sent again yet. */
+  const lostTyping = new WeakSet<ServerWebSocket<DocWsData>>();
   const wsViolations = new WeakMap<ServerWebSocket<DocWsData>, number>();
   let stopping = false;
 
@@ -501,45 +521,65 @@ export function docService(d: Deps) {
     s.savingSeq = s.dirtySeq;
     s.dirty = false;
     s.dirtySince = 0;
-    let failed = false;
+    let failed = false, waiting = false;
     const run = (async () => {
       try {
-        const save = async () => {
+        const save = async (late: boolean) => {
           const rawTitle = s.ydoc.getMap("meta").get("title");
           const title = typeof rawTitle === "string" ? rawTitle : "";
           const markdown = s.ydoc.getText("markdown").toString();
           const structuredRead = readStructuredDoc(s.ydoc);
-          const res = await d.persist!(s.doc, {
+          const content: RoomContent = {
             title,
             markdown,
             structured: structuredRead?.data ?? null,
             before: structuredRead?.before,
             after: structuredRead?.after,
+          };
+          const held = [...s.held];
+          // If this attempt is stored but its answer is lost, or it must wait, it shows later on
+          // that text missing from the document was removed, not still on its way.
+          s.held = [...held, content].slice(-MAX_HELD);
+          const res = await d.persist!(s.doc, {
+            ...content,
             base: s.base,
             seen: s.seen ?? null,
+            held,
+            ...(late ? { late } : {}),
             lineage: s.lineage,
             contributors: contributorsOf(s.doc),
             actor,
           });
           return { title, markdown, structuredRead, snapHash: docHash(title, markdown, structuredRead), res };
         };
-        let saved = await save();
-        // An editor sends its typing here before it saves a checkpoint itself, so a snapshot taken
-        // after that version appeared has everything in it.
-        for (let tries = 0; saved.res?.stale; tries++) {
+        // Once nobody is connected, nothing more can arrive.
+        const late = () => stopping || !s.sockets.size || (s.staleSince !== undefined && now() - s.staleSince >= saveMaxMs);
+        let saved = await save(late());
+        // An editor saved this draft itself, and what it typed isn't here yet: its save can overtake
+        // its typing. Saving now would undo it, so look again soon. If the typing doesn't arrive in
+        // time, or can't any more, save both together.
+        if (saved.res?.stale) {
           if (s.discarded || sessions.get(s.doc) !== s) return;
-          if (tries >= MAX_STALE_RETRIES) throw new DocError(503, "The draft is being saved elsewhere; saving again shortly", "transient");
-          s.seen = saved.res.stale;
+          s.staleSince ??= now();
+          if (!late()) {
+            s.dirty = true;
+            s.dirtySince ||= now();
+            waiting = true;
+            return;
+          }
           s.savingSeq = s.dirtySeq;
           s.dirty = false;
           s.dirtySince = 0;
-          saved = await save();
+          saved = await save(true);
         }
         const { title, markdown, structuredRead, snapHash, res } = saved;
         if (s.discarded || sessions.get(s.doc) !== s) return;
         s.retryAttempts = 0;
         s.persistExhausted = false;
+        s.staleSince = undefined;
+        s.held = [];
         if (res) {
+          if (res.late) s.outdated = true;
           // If persistence 3-way merged external draft changes (e.g. $tick or agent write),
           // fold them into the live room so connected peers stay in sync and don't revert them.
           const structuredMerge = structuredRead && (res.mergedStructured || res.mergedBefore !== undefined || res.mergedAfter !== undefined);
@@ -562,13 +602,16 @@ export function docService(d: Deps) {
             }, "server-merge");
             if (update && update.length > 2) {
               s.approx += update.length;
-              broadcastWs(s, encodeWsSync(WS_SYNC_UPDATE, update));
+              if (!s.outdated) broadcastWs(s, encodeWsSync(WS_SYNC_UPDATE, update));
             }
           }
           s.base = res.base;
           s.hash = res.hash || snapHash;
-          broadcastWs(s, encodeWsMeta({ type: "checkpoint", base: res.base, hash: s.hash }));
+          if (!s.outdated) broadcastWs(s, encodeWsMeta({ type: "checkpoint", base: res.base, hash: s.hash }));
         }
+        // Its editors still hold the missing typing as changes to this document. They merge it as
+        // text with the saved draft when they open that anew. First save what came in meanwhile.
+        if (s.outdated && !s.dirty) reopen(s, "The draft was reopened to include changes saved from another window.");
       } catch (e: any) {
         if (s.discarded || sessions.get(s.doc) !== s) return;
         if (e?.reload) {
@@ -617,8 +660,15 @@ export function docService(d: Deps) {
               if (sessions.get(s.doc) === s) void flushPersist(s).catch(() => {});
             }, backoff);
             (s.saveTimer as any).unref?.();
+          } else if (waiting && s.sockets.size) {
+            if (s.saveTimer) clearTimeout(s.saveTimer);
+            s.saveTimer = setTimeout(() => {
+              s.saveTimer = undefined;
+              if (sessions.get(s.doc) === s) void flushPersist(s).catch(() => {});
+            }, Math.min(saveIdleMs, STALE_RETRY_MS));
+            (s.saveTimer as any).unref?.();
           } else if (!failed && s.dirty && !s.saveTimer) {
-            if (s.sockets.size === 0) {
+            if (s.sockets.size === 0 || s.outdated) {
               void flushPersist(s).catch(() => {});
             } else {
               const elapsed = now() - (s.dirtySince || now());
@@ -724,6 +774,7 @@ export function docService(d: Deps) {
         hash,
         editors: new Map(),
         sockets: new Set(),
+        held: [],
         active: t,
         lastAuthCheck: t,
         dirty: false,
@@ -867,6 +918,8 @@ export function docService(d: Deps) {
           : new Uint8Array(raw);
       const key = `${principal.practitioner}|${principal.tokenId ?? ""}`;
       if (!take(key)) {
+        // The first two bytes of a frame say whether it held typing, which is now lost until a full sync.
+        if (bytes[0] === WS_MSG_SYNC && bytes[1] !== WS_SYNC_STEP1) lostTyping.add(ws);
         ws.send(encodeWsMeta({ type: "error", status: 429, message: "Rate limit exceeded" }));
         return;
       }
@@ -902,16 +955,28 @@ export function docService(d: Deps) {
           try {
             apply(s, frame.payload);
           } catch (e: any) {
+            lostTyping.add(ws);
             const status = e?.status ?? 422;
             const message = e?.message ?? "Invalid Yjs update";
             if (status === 503) ws.send(encodeWsMeta({ type: "error", status, message }));
             else recordViolation(ws, status, message, status === 413 ? 1009 : 1008);
             return;
           }
+          // A full sync has everything that was refused before.
+          if (frame.subtag === WS_SYNC_STEP2) lostTyping.delete(ws);
           contribute(doc, principal.practitioner!);
           broadcastWs(s, encodeWsSync(WS_SYNC_UPDATE, frame.payload), ws);
           schedulePersist(s, principal);
         }
+        return;
+      }
+
+      if (frame.kind === "meta") {
+        // An editor saved the draft itself, after sending the typing in it over this same connection.
+        const m = frame.meta, prefix = `${doc}/_history/`;
+        const version = (ref?: string) => (ref?.startsWith(prefix) ? Number(ref.slice(prefix.length)) : 0);
+        if (m?.type === "checkpoint" && typeof m.base === "string" && BASE_RE.test(m.base) && !lostTyping.has(ws) &&
+            version(m.base) > version(s.seen)) s.seen = m.base;
         return;
       }
 
@@ -1065,7 +1130,7 @@ export function docService(d: Deps) {
       }
       if (!s) {
         ensureSessionCapacity();
-        s = { doc: m.doc, lineage: m.lineage, ydoc: new Y.Doc(), approx: 0, base: m.base, editors: new Map(), sockets: new Set(), active: t, lastAuthCheck: t, dirty: false, dirtySince: 0, dirtySeq: 0, retryAttempts: 0, persistExhausted: false };
+        s = { doc: m.doc, lineage: m.lineage, ydoc: new Y.Doc(), approx: 0, base: m.base, editors: new Map(), sockets: new Set(), held: [], active: t, lastAuthCheck: t, dirty: false, dirtySince: 0, dirtySeq: 0, retryAttempts: 0, persistExhausted: false };
         apply(s, m.update!);
         sessions.set(m.doc, s);
         editor();

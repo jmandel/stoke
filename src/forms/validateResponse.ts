@@ -1,5 +1,5 @@
 import {
-  VALUE_KEY, calculate, buildItems, enabledPath, fillEnv, stateFromResponse,
+  VALUE_KEY, calculateFrom, buildItems, enabledPath, fillEnv, stateFromResponse,
   optionAnswer, sameAnswer, validateState, valueKeyOf, walkItems, type Answer, type QItem, type QRItem, type Questionnaire, type QuestionnaireResponse,
 } from "./model";
 import { itemExpression, type LaunchContext } from "./sdc";
@@ -76,28 +76,34 @@ function cleanItems(defs: QItem[] = [], items: QRItem[] = []): QRItem[] {
   });
 }
 
-/** Whether one question takes these answers: their type, how many there are, and the choices it offers. */
+/**
+ * Whether one question takes these answers: their type, how many there are, and every limit it puts on
+ * a value (its choices, length, web address). Choices that are worked out elsewhere aren't checked.
+ */
 export function answersFit(d: QItem, answers: Answer[]): boolean {
   try {
     cleanItems([d], [{ linkId: d.linkId, answer: answers }]);
   } catch {
     return false;
   }
-  if (itemExpression(d, "answerExpression") || !d.answerOption?.length) return true;
-  const own = (a: Answer) => d.type === "open-choice" && valueKeyOf(a) === "valueString";
-  return answers.every((a) => own(a) || d.answerOption!.some((o) => sameAnswer(a, optionAnswer(o))));
+  // The question by itself: whether it is shown or required depends on the rest of the form.
+  const { extension: _e, enableWhen: _w, item: _i, answerOption, ...alone } = d;
+  const question: QItem = { ...alone, ...(itemExpression(d, "answerExpression") ? {} : { answerOption }) };
+  const form: Questionnaire = { resourceType: "Questionnaire", status: "active", item: [question] };
+  return !validateState(form, { answers: { [d.linkId]: answers }, groups: {} }, undefined, { partial: true }).length;
 }
 
 function check(q: Questionnaire, qr: QuestionnaireResponse, ctx: LaunchContext, partial: boolean): { items?: QRItem[]; problems: ResponseProblem[] } {
   const state = stateFromResponse(q, { ...qr, item: cleanItems(q.item, qr.item) });
-  const supplied = Object.keys(state.answers);
+  const submitted = { ...state.answers };
   const calculated = new Set<string>();
   walkItems(q.item, d => { if (itemExpression(d, "calculatedExpression")) calculated.add(d.linkId); });
   // Caller-provided calculations must never seed a dependency or visibility check.
-  for (const key of supplied) if (calculated.has(key.split("/").pop()!)) delete state.answers[key];
-  const result = calculate(q, state, ctx);
+  for (const key of Object.keys(submitted)) if (calculated.has(key.split("/").pop()!)) delete state.answers[key];
+  // What was sent for a calculated question says only which of its answers each child belongs to.
+  const { state: result, occurrences } = calculateFrom(q, state, ctx, submitted);
   const env = fillEnv(q, result, ctx);
-  for (const key of supplied) {
+  for (const key of Object.keys(occurrences)) {
     if (!enabledPath(q, key, result, new Set(), env)) {
       throw new ResponseError("Unexpected answer for hidden question " + key, key.split("/").pop());
     }

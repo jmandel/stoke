@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { EXT, SYS_SPACE_KEY, TRACKERS_QUERY, joinTrackers } from "../model";
 import { EXT_PAGE, compositionToPage, contentOf, draftComposition, draftIdOf, fhirSections, isDraft, isPageResource, markdownToSections, pageTypeOf, publishedFrom, sectionsToMarkdown } from "../wiki/model";
 import { applyData, dataOn, docHash, richFieldUrl, structuredSurrounding, structuredToSections, type StructuredData } from "../wiki/structured";
-import { keepsAnswers, keepsChanges, merge3, mergeAnswers } from "../wiki/merge";
+import { keepsAnswers, keepsChanges, merge3, mergeAnswers, mergeCopies } from "../wiki/merge";
 import type { StructuredSnapshot } from "../wiki/structuredDoc";
 import { archivedAs, archiveRoot } from "../wiki/archive";
 import { descendants, transferSummary } from "../wiki/transfer";
@@ -21,7 +21,7 @@ import { depsOf, type ReadCache } from "../readCache";
 import { orSearch } from "../orSearch";
 import type { NativeEngine } from "../engine/proxy";
 import type { Live } from "../live/server";
-import type { DocPersist, DocPrincipal, DocSaved } from "../live/server/docs";
+import type { DocPersist, RoomContent, DocPrincipal, DocSaved } from "../live/server/docs";
 import type { agentAuth } from "../agent/server";
 import { Denied, type Principal } from "./auth";
 import type { FhirStore } from "./fhirStore";
@@ -80,12 +80,15 @@ function mergeStructuredData(
   local: StructuredSnapshot,
   existing: StructuredSnapshot,
   repeats: Record<string, boolean>,
+  late = false,
 ): StructuredSnapshot {
   const data: StructuredData = structuredClone(local.data);
   const answers = (x?: StructuredSnapshot) => new Map<string, any[]>((x?.data.qr.item ?? []).map((i: any) => [i.linkId, i.answer ?? []]));
   const was = answers(base), theirs = answers(existing);
   // Without the common version nobody can say who changed what: keep the room's text, else the saved one.
-  const text = (b: string | undefined, l: string, e: string) => (b === undefined ? l || e : merge3(b, l, e));
+  // `late`: the saved version is an editor's own newer save, so it wins where both changed the same thing.
+  const text = (b: string | undefined, l: string, e: string) =>
+    late ? mergeCopies(b ?? "", l, e) : b === undefined ? l || e : merge3(b, l, e);
   for (const item of data.qr.item ?? []) {
     const ext = theirs.get(item.linkId);
     if (!ext) continue;
@@ -96,7 +99,7 @@ function mergeStructuredData(
       const str = text(b && (b[0]?.valueString ?? ""), cur[0]?.valueString ?? "", ext[0]?.valueString ?? "");
       next = str ? [{ valueString: str }] : [];
     } else {
-      next = b ? mergeAnswers(b, ext, cur, repeats[item.linkId]) : cur.length ? cur : ext;
+      next = late ? mergeAnswers(b ?? [], cur, ext, repeats[item.linkId]) : b ? mergeAnswers(b, ext, cur, repeats[item.linkId]) : cur.length ? cur : ext;
     }
     if (next.length) item.answer = next;
     else delete item.answer;
@@ -112,7 +115,7 @@ function mergeStructuredData(
 type RoomSnapshot = Parameters<DocPersist>[1];
 
 /** Whether the snapshot has every change that the saved version `later` made to `base`. */
-function hasChangesOf(snap: RoomSnapshot, base: any, later: any): boolean {
+function hasChangesOf(snap: RoomContent, base: any, later: any): boolean {
   const was = snapshotOf(base), is = snapshotOf(later);
   if (Boolean(is) !== Boolean(snap.structured)) return false;
   if (later.title !== base?.title && snap.title !== later.title) return false;
@@ -877,24 +880,28 @@ export function createWikiOps(d: WikiOpsDeps) {
    * The version the room and the saved draft have in common: usually `base`, the last one the room
    * heard of. A later version stamped with the room's lineage (an editor's explicit checkpoint, or an
    * autosave whose answer was lost) may be a closer one, and merging that from `base` would repeat its
-   * text. But the stamp says only where it came from: the snapshot can be older than the version.
-   * It counts when the snapshot was taken after the version was stored (`seen`), or has all its
-   * changes. Otherwise the live room must look again ("stale").
+   * text. But the stamp says only where it came from: an editor's save can be stored before its typing
+   * reaches the room. It counts when the room is known to have had what it holds: its editor said so
+   * after sending it (`seen`), or the snapshot, or an earlier one (`held`), has all its changes.
+   * Otherwise the live room must look again ("stale"), until it asks to merge instead (`late`).
    */
-  async function commonVersion(id: string, existing: any, snap: RoomSnapshot): Promise<any> {
+  async function commonVersion(id: string, existing: any, snap: RoomSnapshot): Promise<"stale" | { base: any; late: boolean }> {
     const prefix = `Composition/${id}/_history/`;
     const version = (ref?: string | null) => (ref?.startsWith(prefix) ? Number(ref.slice(prefix.length)) : 0);
-    const from = version(snap.base), seen = version(snap.seen), last = Number(existing.meta?.versionId);
-    let base: any;
+    const from = version(snap.base), last = Number(existing.meta?.versionId);
+    // Editors report `seen`, so a version that isn't stored proves nothing.
+    const seen = version(snap.seen) <= last ? version(snap.seen) : 0;
+    let base: any, late = false;
     for (let v = last; v > Math.max(from, last - 1 - MAX_LINEAGE_LOOKBACK); v--) {
       const c = v === last ? existing : await d.read(prefix + v);
       if (lineageOf(c) !== snap.lineage) continue;
-      if (v <= seen) return c;
+      if (v <= seen) return { base: c, late };
       base ??= await d.read(snap.base!);
-      if (hasChangesOf(snap, base, c)) return c;
-      if (snap.seen !== undefined) return "stale";
+      if ([snap, ...(snap.held ?? [])].some((s) => hasChangesOf(s, base, c))) return { base: c, late };
+      if (snap.seen !== undefined && !snap.late) return "stale";
+      late = Boolean(snap.late);
     }
-    return base ?? d.read(snap.base!);
+    return { base: base ?? (await d.read(snap.base!)), late };
   }
 
   /** Server-side Yjs seed hook (R4): load initial title/markdown/structured/base from draft or page. */
@@ -938,14 +945,17 @@ export function createWikiOps(d: WikiOpsDeps) {
       let mergedMarkdown: string | undefined;
       let before = snap.before ?? "";
       let after = snap.after ?? "";
+      let mergedLate = false;
       let merged: { mergedStructured: StructuredData; mergedBefore: string; mergedAfter: string } | undefined;
 
       const existingRef = existing?.meta?.versionId ? `${draftPrefix}${existing.meta.versionId}` : undefined;
       if (existing && snap.base && existingRef !== snap.base) {
         // The draft changed outside this room (e.g. $tick or an agent write):
         // 3-way merge the external changes against snap.base instead of silently reverting them.
-        const baseDoc = await commonVersion(id, existing, snap);
-        if (baseDoc === "stale") return { stale: existingRef!, base: snap.base, hash: "" };
+        const common = await commonVersion(id, existing, snap);
+        if (common === "stale") return { stale: existingRef!, base: snap.base, hash: "" };
+        const { base: baseDoc, late } = common;
+        mergedLate = late;
         const existingParsed = compositionToPage(existing);
         const existingStructured = snapshotOf(existing);
         // Form answers and free text can't be merged. If the saved draft changed kind and this room
@@ -963,22 +973,22 @@ export function createWikiOps(d: WikiOpsDeps) {
             { status: 409, reload: true },
           );
         }
-        if (baseDoc?.title && existingParsed.title !== baseDoc.title && title === baseDoc.title) {
+        if (baseDoc?.title && existingParsed.title !== baseDoc.title && (late || title === baseDoc.title)) {
           title = existingParsed.title;
           mergedTitle = title;
         }
         if (structured && existingStructured) {
-          const m = mergeStructuredData(snapshotOf(baseDoc), { data: structured, before, after }, existingStructured, await formRepeats(structured));
+          const m = mergeStructuredData(snapshotOf(baseDoc), { data: structured, before, after }, existingStructured, await formRepeats(structured), late);
           if (docHash("", "", m) !== docHash("", "", { data: structured, before, after })) {
             structured = m.data;
             before = m.before;
             after = m.after;
             merged = { mergedStructured: m.data, mergedBefore: before, mergedAfter: after };
           }
-        } else if (!structured && !existingStructured && baseDoc) {
-          const baseMd = sectionsToMarkdown(compositionToPage(baseDoc).sections);
+        } else if (!structured && !existingStructured && (baseDoc || late)) {
+          const baseMd = baseDoc ? sectionsToMarkdown(compositionToPage(baseDoc).sections) : "";
           const existingMd = sectionsToMarkdown(existingParsed.sections);
-          const next = merge3(baseMd, markdown, existingMd);
+          const next = (late ? mergeCopies : merge3)(baseMd, markdown, existingMd);
           if (next !== markdown) mergedMarkdown = markdown = next;
         }
       }
@@ -1031,6 +1041,7 @@ export function createWikiOps(d: WikiOpsDeps) {
       return {
         base: `Composition/${id}/_history/${version}`,
         hash,
+        ...(mergedLate ? { late: true } : {}),
         ...(mergedTitle !== undefined ? { mergedTitle } : {}),
         ...(mergedMarkdown !== undefined ? { mergedMarkdown } : {}),
         ...merged,

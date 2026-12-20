@@ -50,12 +50,21 @@ const MAX_VARS_BYTES = 262_144;
 const UNSAFE_VAR_NAMES = new Set(["__proto__", "constructor", "prototype"]);
 const compiled = new Map<string, any>();
 
+const ESCAPES: Record<string, string> = { r: "\r", n: "\n", t: "\t", f: "\f" };
+/** The name a backtick-quoted identifier stands for, with escapes read as the evaluator reads them. */
+const unescapeIdentifier = (s: string) => s.replace(/\\(u[0-9a-fA-F]{4}|.)/g, (_, e: string) =>
+  e.length > 1 ? String.fromCharCode(parseInt(e.slice(1), 16)) : ESCAPES[e] ?? e);
+/** An expression with its quoted identifiers spelled out, to look for the operations it uses. */
+const plainNames = (expression: string) => !expression.includes("`") ? expression :
+  expression.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\/|'(?:\\.|[^'\\])*'|`((?:\\.|[^`\\])*)`/g, (all, name?: string) => name === undefined ? all : ` ${unescapeIdentifier(name)} `);
+
 /**
  * Validate an untrusted SDC FHIRPath expression before compiling/evaluating it:
  * - Bounded length and parenthesis/bracket nesting depth (prevents parser CPU/stack exhaustion)
  * - No NUL bytes
  * - Blocks JS-RegExp FHIRPath functions (`matches`, `matchesFull`, `replaceMatches`) outside string
- *   literals to prevent catastrophic-backtracking ReDoS on the server event loop.
+ *   literals to prevent catastrophic-backtracking ReDoS on the server event loop. The evaluator
+ *   refuses them again when one is called (regexGuard.ts), whatever this scan made of the text.
  */
 function checkSafeExpression(expression: string): void {
   if (typeof expression !== "string" || !expression.trim()) {
@@ -80,10 +89,13 @@ function checkSafeExpression(expression: string): void {
       continue;
     }
     if (ch === "`") {
-      stripped += " ";
+      // A quoted identifier can name a function too: compare the name the evaluator will see.
+      const start = i + 1;
       while (++i < expression.length && expression[i] !== "`") {
         if (expression[i] === "\\") i++;
       }
+      const name = unescapeIdentifier(expression.slice(start, i));
+      stripped += /^\w+$/.test(name) ? ` ${name} ` : " _ ";
       continue;
     }
     if (ch === "/" && expression[i + 1] === "/") {
@@ -191,8 +203,9 @@ class StepCharge {
   refused?: ExprError;
 
   constructor(private meter: Meter, private prepaid: number, private expression: string) {
-    this.pairwise = PAIRWISE.test(expression);
-    this.compares = COMPARES.test(expression);
+    const names = plainNames(expression);
+    this.pairwise = PAIRWISE.test(names);
+    this.compares = COMPARES.test(names);
   }
 
   charge(cost: number) {

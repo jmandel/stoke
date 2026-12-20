@@ -5,7 +5,8 @@ import {
 } from "./model";
 import { SDC, type ExprKind } from "./sdc";
 import { checkForm } from "./tree";
-import { responseProblems, validateResponse } from "./validateResponse";
+import { compileExpression } from "./compiler";
+import { answersFit, responseProblems, validateResponse } from "./validateResponse";
 
 const form = (...item: QItem[]): Questionnaire => ({ resourceType: "Questionnaire", status: "active", title: "Test", item });
 const response = (...item: QRItem[]): QuestionnaireResponse => ({ resourceType: "QuestionnaireResponse", status: "completed", item });
@@ -258,4 +259,95 @@ test("a failed calculation is reported by the form instead of thrown while openi
     expect(optionsOf(conditional, item)).toEqual([]);
     expect(validateState(conditional, emptyState())).toHaveLength(1);
   }
+});
+
+test("C4 H-1: no spelling of a regex function's name is accepted, at any place in a form", () => {
+  const names = ["matches", "matchesFull", "`matches`", "`matchesFull`", "`m\\u0061tches`", "`m\\atches`", "`\\u006d\\u0061tchesFull`",
+    "`matches` /* x */ ", "`matches`// x\n"];
+  const calls = [...names.map((n) => `'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!'.${n}('^(a+)+$')`),
+    ...["replaceMatches", "`replaceMatches`", "`replac\\u0065Matches`"].map((n) => `'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!'.${n}('^(a+)+$', 'x')`)];
+  for (const call of calls) {
+    for (const text of [call, `(1|2|3).select(${call})`]) {
+      const { value: problems, ms } = timed(() => responseProblems(form(calc("x", text)), response(), {}));
+      expect([text, problems[0]?.message]).toEqual([text, expect.stringContaining("not permitted")]);
+      expect(ms).toBeLessThan(400);
+    }
+  }
+  // Names and text that only look like it still work.
+  const q = form({ linkId: "x", type: "string", extension: expr("calculatedExpression", "%resource.`status` + ' matches(x) `matches`('") });
+  expect(validateResponse(q, response(), {})).toEqual([{ linkId: "x", answer: [{ valueString: "in-progress matches(x) `matches`(" }] }]);
+});
+
+test("C4 H-1: the evaluator itself refuses regex functions", () => {
+  for (const name of ["matches", "matchesFull", "`m\\u0061tches`"]) {
+    expect(() => compileExpression(`'a'.${name}('a')`)({}, {})).toThrow(/not permitted/);
+    expect(() => compileExpression(`'a'.${name}('a', 'i')`)({}, {})).toThrow(/not permitted/);
+  }
+  expect(() => compileExpression("'a'.replaceMatches('a', 'b')")({}, {})).toThrow(/not permitted/);
+  expect(compileExpression("'a'.replace('a', 'b')")({}, {})).toEqual(["b"]);
+});
+
+const text = (...xs: string[]) => xs.map((valueString) => ({ valueString }));
+const source = value("source");
+const parentOf = (...item: QItem[]): QItem => ({ linkId: "parent", type: "string", repeats: true, extension: expr("calculatedExpression", source), item });
+const sent = (sources: string[], parents: [string, ...QRItem[]][]) => response(
+  { linkId: "source", answer: text(...sources) },
+  { linkId: "parent", answer: parents.map(([valueString, ...item]) => ({ valueString, ...(item.length ? { item } : {}) })) });
+const child = (v: string, linkId = "child"): QRItem => ({ linkId, answer: text(v) });
+
+test("C4 H2: children follow their calculated parent when it moves, and go when it does", () => {
+  const q = form({ linkId: "source", type: "string", repeats: true }, parentOf({ linkId: "child", type: "string" }));
+  const cases: [string[], [string, ...QRItem[]][], [string, ...QRItem[]][]][] = [
+    [["B", "A"], [["A", child("of A")], ["B", child("of B")]], [["B", child("of B")], ["A", child("of A")]]],
+    [["new", "A"], [["A", child("of A")], ["B", child("of B")]], [["new"], ["A", child("of A")]]],
+    [["A", "A"], [["A", child("first")], ["x", child("gone")], ["A", child("second")]], [["A", child("first")], ["A", child("second")]]],
+    [["A"], [["A", child("of A")]], [["A", child("of A")]]],
+  ];
+  for (const [sources, before, after] of cases) {
+    const qr = sent(sources, before), want = sent(sources, after).item;
+    expect(validateResponse(q, qr, {})).toEqual(want);
+    // The same from a fill state (batches, transitions), and once settled nothing moves again.
+    const state = applyCalculated(q, stateFromResponse(q, qr));
+    expect(buildItems(q, state)).toEqual(want!);
+    expect(applyCalculated(q, state)).toEqual(state);
+  }
+  expect(validateResponse(q, sent([], [["A", child("of A")]]), {})).toBeUndefined();
+});
+
+test("C4 H2: groups, nested calculated parents and calculated children move too", () => {
+  const q = form({ linkId: "source", type: "string", repeats: true }, parentOf(
+    { linkId: "row", type: "group", repeats: true, item: [{ linkId: "note", type: "string" }] },
+    { linkId: "inner-source", type: "string", repeats: true },
+    { linkId: "inner", type: "string", repeats: true, extension: expr("calculatedExpression", "%resource.item.where(linkId='source').answer.value"),
+      item: [{ linkId: "deep", type: "string" }] }));
+  const row = (v: string): QRItem => ({ linkId: "row", item: [{ linkId: "note", answer: text(v) }] });
+  const inner = (...xs: [string, string][]): QRItem => ({ linkId: "inner", answer: xs.map(([valueString, d]) => ({ valueString, item: [child(d, "deep")] })) });
+  expect(validateResponse(q, sent(["B", "A"], [
+    ["A", row("A1"), inner(["A", "AA"], ["B", "AB"])],
+    ["B", row("B1"), row("B2"), inner(["A", "BA"], ["B", "BB"])],
+  ]), {})).toEqual(sent(["B", "A"], [
+    ["B", row("B1"), row("B2"), inner(["B", "BB"], ["A", "BA"])],
+    ["A", row("A1"), inner(["B", "AB"], ["A", "AA"])],
+  ]).item);
+});
+
+test("C4 H2: answers under a hidden calculated question are still refused", () => {
+  const hidden = parentOf({ linkId: "child", type: "string" });
+  hidden.extension!.push(...expr("enableWhenExpression", "false"));
+  expect(() => validateResponse(form({ linkId: "source", type: "string", repeats: true }, hidden), sent(["A"], [["A", child("of A")]]), {})).toThrow(/hidden/);
+});
+
+test("C4 M2: answers fit a question only within every limit it sets", () => {
+  const fits = (d: Partial<QItem>, ...answers: any[]) => answersFit({ linkId: "x", type: "string", repeats: true, ...d }, answers);
+  expect(fits({ maxLength: 3 }, ...text("old"))).toBe(true);
+  expect(fits({ maxLength: 3 }, ...text("old", "older"))).toBe(false);
+  expect(fits({ type: "url" }, { valueUri: "https://example.org" })).toBe(true);
+  expect(fits({ type: "url" }, { valueUri: "example" })).toBe(false);
+  const answerOption = [{ valueCoding: { code: "a" } }];
+  expect(fits({ type: "choice", answerOption }, { valueCoding: { code: "a" } })).toBe(true);
+  expect(fits({ type: "choice", answerOption }, { valueCoding: { code: "a" } }, { valueCoding: { code: "b" } })).toBe(false);
+  expect(fits({ type: "open-choice", answerOption }, ...text("other"))).toBe(true);
+  expect(fits({ type: "choice", extension: expr("answerExpression", "%user.name") }, ...text("Ann"))).toBe(true);
+  // Conditions on the rest of the form don't matter here.
+  expect(fits({ required: true, enableWhen: [{ question: "y", operator: "exists", answerBoolean: true }] }, ...text("a"))).toBe(true);
 });

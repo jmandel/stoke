@@ -567,6 +567,9 @@ export function createWritePipeline(d: WritePipelineDeps) {
           }
         }
       }
+      if (r && cur && !w.importer) {
+        await d.getWorkflows().checkSpaceChange(cur, r, who, () => isWorkspaceAdmin(who));
+      }
       if (r && cur && !w.transition && !w.remap) {
         d.getWorkflows().checkDirectEdit(cur, r, tr, Boolean(w.importer));
       }

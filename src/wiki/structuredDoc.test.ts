@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import * as Y from "yjs";
 import type { StructuredData } from "./structured";
-import { fieldAnswers, readStructuredDoc, rowKeys, seedStructuredDoc, setAnswers } from "./structuredDoc";
+import { fieldAnswers, mergeIntoStructuredDoc, readStructuredDoc, rowKeys, seedStructuredDoc, setAnswers } from "./structuredDoc";
 
 const v = (...xs: string[]) => xs.map((valueString) => ({ valueString }));
 const data = (answer: any[], schema?: any): StructuredData => ({
@@ -63,6 +63,28 @@ describe("C3 H1: simultaneous edits of a repeating field", () => {
     setAnswers(yes.a, "tags", [{ valueBoolean: true }]);
     setAnswers(yes.b, "tags", [{ valueBoolean: false }]);
     expect(yes.sync()).toHaveLength(1);
+  });
+
+  test("C4 H1: several yes/no answers are never cut to one while the form is unknown", () => {
+    const b = (...xs: boolean[]) => xs.map((valueBoolean) => ({ valueBoolean }));
+    for (const answers of [b(true, false), b(true, true, false)]) {
+      const { a, b: other, sync } = pair(answers);
+      expect(fieldAnswers(a, "tags")).toEqual(answers);
+      expect(readStructuredDoc(a)!.data.qr.item[0].answer).toEqual(answers);
+      setAnswers(a, "tags", [...answers, ...b(true)]);
+      setAnswers(other, "tags", answers.slice(1));
+      expect(sync()).toEqual([...answers.slice(1), ...b(true)]);
+    }
+    const one = pair(b(true));
+    setAnswers(one.a, "tags", b(false));
+    setAnswers(one.b, "tags", []);
+    expect(one.sync().length).toBeLessThanOrEqual(1);
+    setAnswers(one.a, "tags", b(true, false));
+    expect(one.sync()).toEqual(b(true, false));
+    const merged = new Y.Doc();
+    seedStructuredDoc(merged, data(b(true, false)));
+    mergeIntoStructuredDoc(merged, { data: data(b(true, false)), before: "", after: "" }, { data: data(b(true, false)), before: "New", after: "" }, "merge");
+    expect(fieldAnswers(merged, "tags")).toEqual(b(true, false));
   });
 
   test("the page's own copy of the form says which fields repeat", () => {

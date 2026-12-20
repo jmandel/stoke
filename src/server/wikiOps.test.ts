@@ -10,6 +10,8 @@ import { docService, type Docs } from "../live/server/docs";
 import { EXT_PAGE } from "../wiki/model";
 import { Denied } from "./auth";
 import type { Write } from "./writeRules";
+import * as Y from "yjs";
+import { WS_SYNC_STEP1, WS_SYNC_STEP2, WS_SYNC_UPDATE, decodeWsFrame, encodeWsMeta, encodeWsSync } from "../live/doc";
 
 function makeStore(opts: { docs?: () => any; beforeSend?: () => void; openRoom?: boolean; mayWrite?: () => boolean; onRead?: (path: string) => void | Promise<void> } = {}) {
   const resources = new Map<string, any>();
@@ -298,7 +300,7 @@ describe("wikiOps Cycle 2 regressions", () => {
     draftComposition(page, { title: "Minutes", sections: structuredToSections(data, before, after), structured: data });
 
   /** A live room over the same store, with one open (in-memory) editor. */
-  async function liveRoom(store: ReturnType<typeof makeStore>, doc: string): Promise<Docs> {
+  async function liveRoom(store: ReturnType<typeof makeStore>, doc: string, saveMaxMs = 10): Promise<Docs> {
     const docs = docService({
       publish: () => {},
       facts: { cached: async () => ({ name: [{ text: "Alice" }] }) } as any,
@@ -306,7 +308,7 @@ describe("wikiOps Cycle 2 regressions", () => {
       seed: store.ops.docSeed,
       persist: store.ops.docPersist,
       saveIdleMs: 5,
-      saveMaxMs: 10,
+      saveMaxMs,
     });
     await docs.ws.upgrade(new Request(`http://x/ws/doc/${encodeURIComponent(doc)}`), { upgrade: () => true } as any, actor);
     docs.ws.handlers.open({ data: { kind: "doc", doc, session: "tab-00001", principal: actor, whoName: "Alice" }, send() {}, close() {} } as any);
@@ -491,6 +493,138 @@ describe("wikiOps Cycle 2 regressions", () => {
       await docs.stop();
     });
   }
+
+  describe("C4 H3: an editor's own save is stored before its typing reaches the room", () => {
+    const DOC = "Composition/p1-draft";
+    /** A room holding "Intro typed" whose autosave meets a newer save of "Intro typed more". */
+    async function race(when: "before" | "during", opts: { text?: string; room?: string; saved?: string; saveMaxMs?: number; onStored?: (r: any) => void } = {}) {
+      let docs!: Docs, page: any, armed = false;
+      const frames: any[] = [], closed: number[] = [];
+      const r: any = { frames, closed };
+      const checkpoint = () => {
+        if (!armed) return;
+        armed = false;
+        r.update = (() => {
+          const copy = new Y.Doc();
+          Y.applyUpdate(copy, r.state());
+          const before = Y.encodeStateVector(copy);
+          const body = copy.getText("markdown");
+          body.insert(body.toString().trimEnd().length, " more");
+          return Y.encodeStateAsUpdate(copy, before);
+        })();
+        r.lineage = docs.session(DOC)!.lineage;
+        store.put(stamped(draftComposition(page, { title: "Plan", sections: markdownToSections(opts.saved ?? "Intro typed more") }), r.lineage));
+        opts.onStored?.(r);
+      };
+      const store = makeStore({
+        docs: () => docs,
+        onRead: async (path) => { if (when === "before" && path === "Composition/p1") checkpoint(); },
+        beforeSend: () => { if (when === "during") checkpoint(); },
+      });
+      page = store.put(textPage(opts.text ?? "Intro"));
+      store.put(draftComposition(page, { title: "Plan", sections: markdownToSections(opts.text ?? "Intro") }));
+      docs = await liveRoom(store, DOC, opts.saveMaxMs);
+      r.ws = { data: { kind: "doc", doc: DOC, session: "tab-00002", principal: actor, whoName: "Alice" }, send: (b: Uint8Array) => frames.push(decodeWsFrame(b)), close: (c: number) => closed.push(c) };
+      docs.ws.handlers.open(r.ws);
+      r.state = () => {
+        frames.length = 0;
+        docs.ws.handlers.message(r.ws, encodeWsSync(WS_SYNC_STEP1, Y.encodeStateVector(new Y.Doc())) as any);
+        return frames.find((f) => f.kind === "sync" && f.subtag === WS_SYNC_STEP2).payload;
+      };
+      r.send = (f: Uint8Array) => docs.ws.handlers.message(r.ws, f as any);
+      armed = true;
+      docs.transformLiveMarkdown(DOC, () => opts.room ?? "Intro typed", actor);
+      for (let i = 0; i < 100 && armed; i++) await Bun.sleep(2);
+      expect(armed).toBe(false);
+      return Object.assign(r, { docs, store, saved: () => markdownOf(store.resources.get(DOC)), version: () => store.resources.get(DOC).meta.versionId });
+    }
+    const gone = async (docs: Docs) => { for (let i = 0; i < 100 && docs.session(DOC); i++) await Bun.sleep(5); };
+
+    for (const when of ["before", "during"] as const) {
+      test(`typing that never arrives is not undone (saved ${when} the autosave)`, async () => {
+        const r = await race(when);
+        await gone(r.docs);
+        expect(r.saved()).toBe("Intro typed more");
+        // Its editors open the saved draft anew, so typing that still arrives isn't added twice.
+        expect(r.docs.session(DOC)).toBeUndefined();
+        expect(r.closed).toEqual([1012]);
+        await r.docs.stop();
+      });
+
+      test(`typing that arrives late is saved once (saved ${when} the autosave)`, async () => {
+        const r = await race(when, { saveMaxMs: 1000 });
+        await Bun.sleep(30);
+        expect([r.saved(), r.version()]).toEqual(["Intro typed more", "2"]);
+        r.send(encodeWsSync(WS_SYNC_UPDATE, r.update));
+        await settle(r.docs, DOC);
+        expect(r.saved()).toBe("Intro typed more");
+        expect(r.docs.session(DOC)?.lineage).toBe(r.lineage);
+        await r.docs.stop();
+      });
+    }
+
+    test("what others typed meanwhile is kept, and text the save removed stays removed", async () => {
+      const r = await race("before", { text: "First part.\n\nSecond part", room: "Title\n\nFirst part.\n\nSecond part typed", saved: "Second part typed more" });
+      await gone(r.docs);
+      expect(r.saved()).toBe("Title\n\nSecond part typed more");
+      await r.docs.stop();
+    });
+
+    test("once nobody is connected, both are saved at once", async () => {
+      const r = await race("before", { saveMaxMs: 60_000 });
+      for (const ws of [r.ws, { ...r.ws, data: { ...r.ws.data, session: "tab-00001" } }]) r.docs.ws.handlers.close(ws);
+      await r.docs.stop();
+      expect(r.saved()).toBe("Intro typed more");
+    });
+
+    test("text removed after its editor reported the save stays removed; a report without its typing doesn't count", async () => {
+      const r = await race("before", { saveMaxMs: 1000 });
+      const report = encodeWsMeta({ type: "checkpoint", base: DOC + "/_history/2" });
+      // Refused typing, so the report proves nothing.
+      r.send(encodeWsSync(WS_SYNC_UPDATE, new Uint8Array([255, 255, 255])));
+      r.send(report);
+      await Bun.sleep(30);
+      expect([r.saved(), r.version()]).toEqual(["Intro typed more", "2"]);
+      // The full sync has it. It is removed again before the next autosave.
+      r.send(encodeWsSync(WS_SYNC_STEP2, r.update));
+      r.docs.transformLiveMarkdown(DOC, (md: string) => md.replace(" more", ""), actor);
+      r.send(report);
+      await settle(r.docs, DOC);
+      expect(r.saved()).toBe("Intro typed");
+      expect(r.docs.session(DOC)).toBeDefined();
+      await r.docs.stop();
+    });
+
+    test("a form's late save keeps both sides' answers and text", async () => {
+      const { ops, put, resources } = makeStore();
+      put(form);
+      const page = put(structuredPage(answers()));
+      put(structuredDraft(page, answers({ tags: ["x"], status: "draft" })));
+      put(stamped(structuredDraft(page, answers({ notes: "Notes typed more", tags: ["x", "saved"], status: "final" }), BEFORE.replace("[ ]", "[x]")), "lin-00001"));
+      const snap = {
+        title: "Minutes", markdown: "", structured: answers({ notes: "Notes typed", tags: ["x", "room"], status: "review" }), before: BEFORE, after: AFTER,
+        base: "Composition/m1-draft/_history/1", seen: null, lineage: "lin-00001", contributors: ["alice"], actor,
+      };
+      expect((await ops.docPersist("Composition/m1-draft", { ...snap, seen: "Composition/m1-draft/_history/99" }))?.stale).toBeDefined();
+      expect((await ops.docPersist("Composition/m1-draft", { ...snap, late: true }))?.late).toBe(true);
+      const saved = resources.get("Composition/m1-draft"), items = dataOn(saved)!.qr.item;
+      expect(markdownOf(saved)).toContain("- [x] Before box");
+      expect(items[0].answer).toEqual([{ valueString: "Notes typed more" }]);
+      expect(items[1].answer.map((a: any) => a.valueString).sort()).toEqual(["room", "saved", "x"]);
+      expect(items[2].answer).toEqual([{ valueString: "final" }]);
+    });
+
+    test("a room's own save whose answer was lost doesn't bring back text removed since", async () => {
+      const { ops, put, resources } = makeStore();
+      const page = put(textPage("Intro"));
+      put(draftComposition(page, { title: "Plan", sections: markdownToSections("Intro") }));
+      put(stamped(draftComposition(page, { title: "Plan", sections: markdownToSections("Intro typed more") }), "lin-00001"));
+      const held = { title: "Plan", markdown: "Intro typed more", structured: null };
+      const res = await ops.docPersist(DOC, { ...held, markdown: "Intro typed", base: DOC + "/_history/1", seen: null, held: [held], lineage: "lin-00001", contributors: ["alice"], actor });
+      expect(res?.stale).toBeUndefined();
+      expect(markdownOf(resources.get(DOC))).toBe("Intro typed");
+    });
+  });
 
   test("C3 L1: an autosave never undoes a conversion made outside the room; the room reopens as a form", async () => {
     const closed: number[] = [];

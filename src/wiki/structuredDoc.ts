@@ -23,13 +23,12 @@ export interface StructuredSnapshot { data: StructuredData; before: string; afte
  * A typed field's answers, whichever way the doc holds them. A field that can repeat is a Y.Array,
  * one element per answer, so answers that two people add at the same moment are both kept. A field
  * with one answer is a plain array replaced whole, so two people's choices never end up side by side.
+ * Every stored answer is returned: how many belong there is settled when answers are set (setAnswers).
  */
-export function answersOf(raw: unknown, repeats?: boolean): any[] {
+export function answersOf(raw: unknown): any[] {
   const list = raw instanceof Y.Array ? raw.toArray() : Array.isArray(raw) ? raw : [];
-  // Without the form, a yes/no question still has one answer.
-  const one = repeats === undefined && list.length > 1 && list.every((a) => typeof a?.valueBoolean === "boolean");
   try {
-    return structuredClone(one ? list.slice(-1) : list);
+    return structuredClone(list);
   } catch {
     return [];
   }
@@ -37,7 +36,7 @@ export function answersOf(raw: unknown, repeats?: boolean): any[] {
 
 /** A live typed field's answers, by linkId. */
 export const fieldAnswers = (ydoc: Y.Doc, linkId: string): any[] =>
-  answersOf(ydoc.getMap("fields").get(linkId), fieldRepeats(ydoc).get(linkId));
+  answersOf(ydoc.getMap("fields").get(linkId));
 
 /** Which answers stay when one list becomes another: pairs of [index before, index after]. */
 export function keptAnswers(was: string[], now: string[]): [number, number][] {
@@ -73,8 +72,14 @@ export function setAnswers(ydoc: Y.Doc, linkId: string, next: any[]): void {
   const fieldsMap = ydoc.getMap("fields");
   ydoc.transact(() => {
     const raw = fieldsMap.get(linkId);
-    if (!(raw instanceof Y.Array)) {
-      fieldsMap.set(linkId, fieldRepeats(ydoc).get(linkId) === false ? structuredClone(next) : Y.Array.from(structuredClone(next)));
+    const repeats = fieldRepeats(ydoc).get(linkId);
+    // Without the form, a yes/no question that holds at most one answer is taken to have one.
+    const either = [...answersOf(raw), ...next];
+    const yesNo = next.length <= 1 && either.length - next.length <= 1 && either.length > 0 &&
+      either.every((a) => typeof a?.valueBoolean === "boolean");
+    const one = repeats === undefined ? yesNo : !repeats;
+    if (one || !(raw instanceof Y.Array)) {
+      fieldsMap.set(linkId, one ? structuredClone(next) : Y.Array.from(structuredClone(next)));
       return;
     }
     const was = raw.toArray().map((a) => JSON.stringify(a));
@@ -167,7 +172,7 @@ export function mergeIntoStructuredDoc(ydoc: Y.Doc, base: StructuredSnapshot, th
       if (raw instanceof Y.Text) {
         applyToText(raw, threeWay(prior[0]?.valueString ?? "", raw.toString(), answer[0]?.valueString ?? ""));
       } else if (raw instanceof Y.Array || Array.isArray(raw)) {
-        const ours = answersOf(raw, repeats.get(linkId));
+        const ours = answersOf(raw);
         const merged = mergeAnswers(prior, answer, ours, repeats.get(linkId));
         if (JSON.stringify(merged) !== JSON.stringify(ours)) setAnswers(ydoc, linkId, merged);
       }
@@ -218,7 +223,7 @@ export function readStructuredDoc(
         const str = raw instanceof Y.Text ? raw.toString() : typeof raw === "string" ? raw : "";
         return makeStructuredItem(f, str ? [{ valueString: str }] : []);
       }
-      return makeStructuredItem(f, answersOf(raw, f.repeats));
+      return makeStructuredItem(f, answersOf(raw));
     });
   const schema = meta.get("schema");
   let clonedSchema: any;

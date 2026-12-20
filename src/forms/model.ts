@@ -486,20 +486,92 @@ export function applyCalculated(q: Questionnaire, s: FillState, ctx: LaunchConte
 }
 
 /** The same, for callers that refuse a response outright: throws an ExprError. */
-export function calculate(q: Questionnaire, s: FillState, ctx: LaunchContext = {}): FillState {
+export const calculate = (q: Questionnaire, s: FillState, ctx: LaunchContext = {}): FillState => calculateFrom(q, s, ctx).state;
+
+/**
+ * Calculate, and keep the answers under a calculated repeating question with the answer they were given
+ * for. Children are indexed by their parent's position, so when the calculated answers are reordered,
+ * added to or removed, their children move along, and those of an answer that is gone are dropped.
+ *
+ * `occurrences` holds the answers as they were when the children were filled in: by default `s`
+ * itself, or for a submitted response everything that was sent, including calculated values that must
+ * not be in `s`. It is returned with the same moves applied, so its keys say where each answer went.
+ */
+export function calculateFrom(
+  q: Questionnaire, s: FillState, ctx: LaunchContext = {}, occurrences: Record<string, Answer[]> = s.answers,
+): { state: FillState; occurrences: Record<string, Answer[]> } {
+  const parents = new Set<string>();
+  walkItems(q.item, (i) => {
+    if (i.repeats && isQuestion(i) && childItems(i).length && itemExpression(i, "calculatedExpression")) parents.add(i.linkId);
+  });
+  const budget = { spent: 0 };
+  let next = settleCalculations(q, s, ctx, budget);
+  for (let pass = 0; parents.size; pass++) {
+    const moves = new Map<string, Map<number, number>>();
+    for (const [key, old] of Object.entries(occurrences)) {
+      if (!parents.has(key.slice(key.lastIndexOf("/") + 1))) continue;
+      const now = next.answers[key] ?? [];
+      if (JSON.stringify(old) !== JSON.stringify(now)) moves.set(key, answerMoves(old, now, budget));
+    }
+    if (!moves.size) break;
+    if (pass > parents.size) throw new ExprError("Calculated repeating answers did not converge", "");
+    /** Where an entry goes: undefined if the answer it belongs to is gone. Moves the outermost changed parent. */
+    const target = (path: string): { path?: string; moved: boolean } => {
+      for (const match of path.matchAll(/#(\d+)\//g)) {
+        const key = path.slice(0, match.index);
+        const indices = moves.get(key);
+        if (!indices) continue;
+        const index = indices.get(+match[1]);
+        return { moved: true, path: index === undefined ? undefined : instancePrefix(key, index) + path.slice(match.index + match[0].length - 1) };
+      }
+      return { path, moved: false };
+    };
+    // Children calculated so far may have been worked out beside the wrong parent: move them as they
+    // were given, and calculate again.
+    const remap = <T>(given: Record<string, T>, settled: Record<string, T>) => {
+      const out: Record<string, T> = {};
+      for (const [source, wanted] of [[settled, false], [given, true]] as const) {
+        for (const path of Object.keys(source)) {
+          const to = target(path);
+          if (to.moved === wanted && to.path !== undefined) out[to.path] = source[path];
+        }
+      }
+      return out;
+    };
+    const before: FillState = { answers: remap(s.answers, next.answers), groups: remap(s.groups, next.groups) };
+    occurrences = remap(occurrences, occurrences);
+    for (const key of moves.keys()) if (!target(key).moved) occurrences[key] = next.answers[key] ?? [];
+    s = before;
+    next = settleCalculations(q, s, ctx, budget);
+  }
+  return { state: next, occurrences };
+}
+
+/** Where each answer of one list is in another: its first unused equal. */
+function answerMoves(was: Answer[], now: Answer[], budget: { spent: number }): Map<number, number> {
+  spend({ nodes: 1, spent: budget.spent += (was.length * now.length) / 32 }, 0);
+  const moves = new Map<number, number>();
+  now.forEach((answer, index) => {
+    const prior = was.findIndex((a, i) => !moves.has(i) && sameAnswer(a, answer));
+    if (prior >= 0) moves.set(prior, index);
+  });
+  return moves;
+}
+
+/** One run of every calculatedExpression until nothing changes. `budget` is shared by the runs of one form. */
+function settleCalculations(q: Questionnaire, s: FillState, ctx: LaunchContext, budget: { spent: number }): FillState {
   const calculated = new Map<QItem, string>();
   walkItems(q.item, i => { const expr = itemExpression(i, "calculatedExpression"); if (expr) calculated.set(i, expr); });
   if (!calculated.size) return s;
   const out: FillState = { answers: { ...s.answers }, groups: s.groups };
   const stuck = () => new ExprError("Calculated expressions did not converge (possible cycle)", [...calculated.values()][0]);
-  let spent = 0;
   // Compare with the state at the last power-of-two round, so that an oscillation
   // of any period stops soon after it starts repeating, not after `size` rounds.
   let checkpoint: string | undefined, next = 1;
   for (let round = 0; round <= calculated.size; round++) {
     const raw = fillEnv(q, out, ctx);
     const rawMeter = evaluationOf(q, raw).meter;
-    rawMeter.spent = spent;
+    rawMeter.spent = budget.spent;
     spend(rawMeter, rawMeter.nodes);
     const instances: Instance[] = [];
     const item = projectItems(q, out, raw, false, instances);
@@ -534,8 +606,8 @@ export function calculate(q: Questionnaire, s: FillState, ctx: LaunchContext = {
       if (value.length) out.answers[x.key] = value;
       else delete out.answers[x.key];
     }
+    budget.spent = meter.spent;
     if (!changed) return out;
-    spent = meter.spent;
     const state = JSON.stringify(instances.flatMap((x) => (calculated.has(x.item) ? [[x.key, out.answers[x.key]]] : [])));
     if (state === checkpoint) throw stuck();
     if (round + 1 === next) { checkpoint = state; next *= 2; }

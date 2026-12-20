@@ -6,6 +6,7 @@
 
 import fhirpath from "fhirpath/src/fhirpath.js";
 import r4Base from "./r4BrowserContext";
+import { regexGuard } from "./regexGuard";
 import { loadFullUcum } from "./ucumProxy";
 import { STOKE_R4_RESOURCES } from "./r4Slim";
 
@@ -67,4 +68,4 @@ export async function ensureExtendedSupport(questionnaire?: any): Promise<void> 
   if (tasks.length) await Promise.all(tasks);
 }
 
-export const compileExpression = (expression: string) => (fhirpath as any).compile(expression, activeModel);
+export const compileExpression = (expression: string) => (fhirpath as any).compile(expression, activeModel, regexGuard);

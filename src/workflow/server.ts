@@ -23,7 +23,7 @@ import { createReceipt } from "./createReceipt";
 import { previousNote } from "./context";
 import { changedReview, hasReviewData, readReviewRequest, reviewIdentifier, reviewInputs, type ReviewRound } from "./review";
 import { EXT_FORM, responseFrom, buildItems, canonicalOf, populateState, versionNumber, type QItem, type QRItem, type Questionnaire, type QuestionnaireResponse } from "../forms/model";
-import { adminGroup, administrators, authorityFor, chairAction, restriction } from "./access";
+import { adminGroup, administrators, authorityFor, chairAction, permitted, restriction } from "./access";
 import { applyTransition, checkGuard, normalizedItems, transitionSummary, allowedFrom, definitionItems, targetOf } from "./engine";
 
 export interface WfPrincipal { practitioner?: string; method?: string; agent?: { label: string; device?: string }; time?: string }
@@ -752,6 +752,21 @@ export function workflowServer(d: WfDeps) {
   }
 
   // ---------- rules ----------
+  /**
+   * Moving an issue to another space hands over who may act on it, so it needs authority in the space it
+   * is in now: a lead or co-chair of that space, or an administrator. Leading the new space isn't enough.
+   */
+  async function checkSpaceChange(cur: any, r: any, who: string | undefined, isAdmin: () => Promise<boolean>) {
+    const a = taskToIssue(cur), b = taskToIssue(r);
+    if (a.space === b.space) return;
+    if (who) {
+      const [group, access] = a.space ? await Promise.all([d.read(`Group/${a.space}`), authorityFor(a.space, d.read)]) : [];
+      const lead = { name: "Move", who: "leads" } as Transition;
+      if (group && !restriction(lead, groupToSpace(group), who, "")) return;
+      if (permitted(access, who, "assign-group") || await isAdmin()) return;
+    }
+    throw d.deny(403, `Only a lead of the space ${a.key} is in now, or an administrator, can move it to another space.`);
+  }
   /** On a direct write of an issue (no transition): state, Task.status, resolution, resolved time and locked fields stay as they are. */
   function checkDirectEdit(cur: any, r: any, tr: Tracker, importer = false) {
     if(changedReview(cur,r))throw d.deny(409,"The reviewed version, group, question and roster belong to the original request. Start a new review round to change them.","business-rule");
@@ -991,5 +1006,5 @@ export function workflowServer(d: WfDeps) {
     return d.send(writes, p, false);
   }
 
-  return { loadTracker, trackerOfTask, transition, create, populate, updateWorkflow, checkDirectEdit, workflowRule, fieldSetRule, trackerRefsRule, workflowFormRule };
+  return { loadTracker, trackerOfTask, transition, create, populate, updateWorkflow, checkDirectEdit, checkSpaceChange, workflowRule, fieldSetRule, trackerRefsRule, workflowFormRule };
 }

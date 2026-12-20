@@ -9,7 +9,7 @@ import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate, removeAwareness
 import { FhirError, fhirRequest } from "../fhir";
 import {
   WS_SYNC_STEP1, WS_SYNC_STEP2, WS_SYNC_UPDATE,
-  decodeWsFrame, encodeWsAwareness, encodeWsSync, hashText,
+  decodeWsFrame, encodeWsAwareness, encodeWsMeta, encodeWsSync, hashText,
 } from "../live/doc";
 import { answerText, canonicalOf, type Questionnaire } from "../forms/model";
 import { answersFit } from "../forms/validateResponse";
@@ -78,7 +78,7 @@ export function snapshotStructuredFields(ydoc?: Y.Doc): FieldSnapshot | undefine
       const str = raw instanceof Y.Text ? raw.toString() : typeof raw === "string" ? raw : "";
       snap.set(f.linkId, { prose: true, value: str });
     } else {
-      snap.set(f.linkId, { prose: false, value: answersOf(raw, f.repeats) });
+      snap.set(f.linkId, { prose: false, value: answersOf(raw) });
     }
   }
   return snap;
@@ -267,6 +267,7 @@ export class CoSession {
   private sendAwarenessTimer?: ReturnType<typeof setTimeout>;
   private joined = false;
   private serverLineage?: string;
+  private saveToReport?: { ref: string; lineage: string };
   private expectFreshState = false;
   /** A welcome whose document (STEP2) hasn't arrived: our copy and baselines are still the old ones. */
   private welcomed?: { lineage: string; base?: string; hash?: string };
@@ -509,6 +510,7 @@ export class CoSession {
           const diff = Y.encodeStateAsUpdate(this.ydoc, frame.payload);
           this.pending = [];
           if (diff.length > 2) sock.send(encodeWsSync(WS_SYNC_STEP2, diff));
+          this.reportSave();
         } else if (frame.subtag === WS_SYNC_STEP2) {
           if (this.expectFreshState) {
             this.expectFreshState = false;
@@ -817,15 +819,26 @@ export class CoSession {
   }
 
   /**
-   * Send all typing to the live room before saving it ourselves. The room takes a save with its
-   * lineage as already part of its document, so one it has not heard of would be overwritten.
+   * Send all typing to the live room before saving it ourselves, so that the room can tell that it has
+   * everything in that save. Returns the connection it went over, if there is one.
    */
-  private async sendToRoom() {
+  private async sendToRoom(): Promise<WebSocket | undefined> {
     for (let waited = 0; this.serverLineage && !this.joined && !this.closed; waited += BATCH_MS) {
       if (waited >= JOIN_WAIT_MS) throw new Error("The connection to the shared draft was lost. Your edits are kept in this browser. Try again once it is back.");
       await new Promise((r) => setTimeout(r, BATCH_MS));
     }
     this.flush();
+    return this.joined && !this.pending.length ? this.ws : undefined;
+  }
+
+  /**
+   * Tell the room about a version we saved, after everything in it went over the same connection. Until
+   * then the room can't tell typing that is still on its way from text that was removed since.
+   */
+  private reportSave() {
+    const { saveToReport: save, ws } = this;
+    if (!save || save.lineage !== this.serverLineage || !this.joined || ws?.readyState !== WebSocket.OPEN) return;
+    try { ws.send(encodeWsMeta({ type: "checkpoint", base: save.ref })); } catch {}
   }
 
   /** Explicit checkpoint (used before Review/Publish); routine saves are handled server-side. */
@@ -836,7 +849,7 @@ export class CoSession {
       try {
         for (let tries = 0; tries < 4; tries++) {
           await this.ensureBase();
-          await this.sendToRoom();
+          const sentTo = await this.sendToRoom();
           // Everything this save covers, taken before waiting: typing goes on meanwhile, and only
           // what was sent may become the baseline that recovery compares with.
           const title = this.title, text = this.text.toString(), hash = this.currentHash();
@@ -848,6 +861,9 @@ export class CoSession {
               : fromText(this.page, title, text);
             const d = await saveDraft(this.page, content, this.base.draft, lineage);
             this.counts.checkpoints++;
+            this.saveToReport = { ref: refOf(d), lineage };
+            // On another connection, wait until it has synced (below, at WS_SYNC_STEP1).
+            if (sentTo && sentTo === this.ws) this.reportSave();
             // The room started again, or already reported a later save: compare with that one.
             if (this.lineage !== lineage || newerThan(this.base.ref, d)) continue;
             this.base = { ref: refOf(d), draft: d, title, text };
