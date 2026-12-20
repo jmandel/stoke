@@ -436,20 +436,25 @@ test("C7-01 & C7-02: repetitive long single lines, contiguous runs, and Unicode/
       }
     }
   }
-  for (const n of [1000, 6000]) {
-    const rep = (ch: string) => ch.repeat(n);
-    const base = rep("a") + rep("b") + rep("c");
-    const outer = rep("d") + rep("b") + rep("e");
-    const mid = rep("a") + rep("f") + rep("c");
-    const wantR = rep("d") + rep("f") + rep("e");
-    for (const merge of [merge3, mergeCopies]) {
-      expect(merge(base, outer, mid)).toBe(wantR);
-      expect(merge(base, mid, outer)).toBe(wantR);
+  for (const tail of ["", "\n", " ", "."]) {
+    for (const n of [1000, 6000]) {
+      const rep = (ch: string) => ch.repeat(n);
+      const base = rep("a") + rep("b") + rep("c") + tail;
+      const outer = rep("d") + rep("b") + rep("e") + tail;
+      const mid = rep("a") + rep("f") + rep("c") + tail;
+      const wantR = rep("d") + rep("f") + rep("e") + tail;
+      for (const merge of [merge3, mergeCopies]) {
+        expect(merge(base, outer, mid)).toBe(wantR);
+        expect(merge(base, mid, outer)).toBe(wantR);
+      }
     }
   }
   const b64 = "a".repeat(64) + " ";
   expect(mergeCopies(b64, b64 + "common red", b64 + "common blue")).toBe(b64 + "common red blue");
   expect(mergeCopies(b64, b64 + "café", b64 + "côté")).toBe(b64 + "café côté");
+  expect(mergeCopies("你好世界", "您好世界", "你好地球")).toBe("您好地球");
+  expect(mergeCopies("你好世界", "你好地球", "您好世界")).toBe("您好地球");
+  expect(mergeCopies("東京タワー", "大阪タワー", "東京スカイツリー")).toBe("大阪スカイツリー");
   expect(mergeCopies("red.blue", "green.blue", "red.gold")).toBe("green.gold");
   expect(mergeCopies("red.blue", "red.gold", "green.blue")).toBe("green.gold");
   expect(mergeCopies("red:blue", "green:blue", "red:gold")).toBe("green:gold");
