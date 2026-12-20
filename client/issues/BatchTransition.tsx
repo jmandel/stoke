@@ -1,15 +1,13 @@
+import { governingSpace } from "./issueAccess";
 import { DialogCancel } from "../ui/Dialog";
 import { prepareCompiler } from "#sdc-compiler";
 import { useEffect, useState } from "react";
 import type { FillState, QuestionnaireResponse } from "../../src/forms/model";
 import { taskToIssue, type Issue, type Transition, type Tracker } from "../../src/model";
-import { restriction } from "../../src/workflow/access";
-import { checkGuard } from "../../src/workflow/engine";
-import { pollBlock } from "../../src/workflow/poll";
 import { read } from "../api";
 import { Link, useWorkspace } from "../workspace";
 import {
-  batchAction,
+  loadBatchForm,
   effectiveAnswers,
   failure,
   batchPlan,
@@ -56,7 +54,7 @@ export function BatchTransition({ items, move, close, finish }: Props) {
   const withdrawnCount = rows.filter((r) => r.withdrawn).length;
   const skippedCount = rows.filter((r) => r.skipped).length;
 
-  const context = (i: Issue) => ({ issue: i.raw, user: person, space: d.spaces.find((s) => s.id === i.space)?.raw });
+  const context = (i: Issue) => ({ issue: i.raw, user: person, space: governingSpace(d.spaces, i)?.raw });
   const { remaining, ready, checked, missing } = batchPlan(rows, (row) => context(row.issue), unapplied);
   const hasUnsaved = unapplied || (remaining.length > 0 && !!(shared || rows.some((r) => r.overrides || r.withdrawn)));
   const eligible = remaining.filter((r) => r.form && !r.conflict);
@@ -69,25 +67,11 @@ export function BatchTransition({ items, move, close, finish }: Props) {
   }
   async function load(issue: Issue, signal: AbortSignal): Promise<Row> {
     const tracker = d.trackers.find((t) => t.id === issue.tracker)!;
-    const action = batchAction(tracker, issue, move);
-    const row = { issue, tracker, move: action };
-    if (!action) return { ...row, skipped: move ? "Action unavailable" : "No proposed action" };
-    const blocked =
-      checkGuard(action, issue) ||
-      pollBlock(issue, action.code, Date.now()) ||
-      (!issue.placement &&
-        restriction(
-          action,
-          d.spaces.find((s) => s.id === issue.space),
-          d.me,
-          tracker.key,
-          issue,
-        ));
-    if (blocked) return { ...row, skipped: blocked };
-    if (!issue.versionId) throw Error("Missing issue revision.");
-    const form = await populateDecision(issue, action, signal);
-    await prepareCompiler(form.q);
-    return { ...row, form };
+    return loadBatchForm(issue, tracker, move, d.spaces, d.me, async (action) => {
+      const form = await populateDecision(issue, action, signal);
+      await prepareCompiler(form.q);
+      return form;
+    });
   }
   function stage(row: Row, answers?: Shared, user = person) {
     const draft = effectiveAnswers(row.form!, answers, row.overrides, { ...context(row.issue), user });
@@ -140,7 +124,7 @@ export function BatchTransition({ items, move, close, finish }: Props) {
       if (current.id !== prior.id || current.key !== prior.key || current.tracker !== prior.tracker)
         throw Error("Could not confirm the current issue.");
       const fresh = await load(current, new AbortController().signal);
-      if (!fresh.form) throw Error(fresh.skipped);
+      if (!fresh.form) return patch(row, { ...fresh, error: undefined, conflict: false });
       edit(stage(fresh, sharedFor(current)));
     } catch (e: any) {
       patch(row, { ...failure(e), conflict: row.conflict || failure(e).conflict });
@@ -220,7 +204,7 @@ export function BatchTransition({ items, move, close, finish }: Props) {
           <WorkflowForm
             issue={editing.issue}
             tracker={editing.tracker}
-            space={d.spaces.find((s) => s.id === editing.issue.space)}
+            space={governingSpace(d.spaces, editing.issue)}
             move={editing.move!}
             decision={editing.form!}
             done={() => {}}

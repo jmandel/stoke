@@ -1,6 +1,7 @@
+import { workflowRestriction, governingSpace } from "./issueAccess";
 import { useState } from "react";
 import { issueToTask, PRIORITIES, transitionsFrom, type Issue } from "../../src/model";
-import { permitted, restriction } from "../../src/workflow/access";
+import { permitted } from "../../src/workflow/access";
 import { checkGuard } from "../../src/workflow/engine";
 import { pollBlock } from "../../src/workflow/poll";
 import { read, write } from "../api";
@@ -56,20 +57,10 @@ function BulkEditor({ items, close, finish }: BulkProps) {
   const batch = move || mode === "proposed";
   const mayAssign = items.every(
     (i) =>
-      !["FHIR", "CDA"].includes(tracker(i).key) || permitted(d.spaces.find((s) => s.id === i.space)?.authority, d.me, "assign-group"),
+      !["FHIR", "CDA"].includes(tracker(i).key) || permitted(governingSpace(d.spaces, i)?.authority, d.me, "assign-group"),
   );
   const blocked = move
-    ? items.filter(
-        (i) =>
-          !i.placement &&
-          restriction(
-            move,
-            d.spaces.find((s) => s.id === i.space),
-            d.me,
-            t.key,
-            i,
-          ),
-      )
+    ? items.filter((i) => workflowRestriction(d.spaces, i, move, d.me, t.key))
     : [];
   const person = value.trim()
     ? d.users.get(value) || [...d.users.values()].find((u) => u.name === value || u.login === value)

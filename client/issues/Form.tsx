@@ -1,4 +1,4 @@
-import { removeAnswer, withoutOccurrence } from "./repeatedAnswers";
+import { reconcileCalculated, tryCalculation, removeAnswer, withoutOccurrence } from "./repeatedAnswers";
 import { prepareCompiler } from "#sdc-compiler";
 import {useFeedbackOptions} from "./feedback";
 import { MotionEvidence } from "./MotionEvidence";
@@ -11,7 +11,7 @@ import {
   answerText,
   answersByLinkId,
   questions,
-  applyCalculated,
+  initialState,
   buildItems,
   canonicalOf,
   childItems,
@@ -38,7 +38,7 @@ import {
   type FillState,
   type QItem,
 } from "../../src/forms/model";
-import { hasExpressions, itemExpression, type LaunchContext } from "../../src/forms/sdc";
+import { ExprError, hasExpressions, itemExpression, type LaunchContext } from "../../src/forms/sdc";
 import { useWorkspace } from "../workspace";
 import { Markdown } from "../Markdown";
 
@@ -189,14 +189,20 @@ function LoadedForm({
         (i.linkId === "resolutiondescription" || i.linkId === "resolutiondescription-required"),
     ) ?? [];
   const paired = descriptions.length === 2 && descriptions[0].definition === descriptions[1].definition;
-  const [state, setState] = useState(() => {
-    const initial = response ? stateFromResponse(q, response) : populateState(q, context);
-    if (paired) {
-      const answers = descriptions.map((i) => initial.answers[i.linkId]).find((a) => a?.length);
-      if (answers) for (const i of descriptions) initial.answers[i.linkId] = answers;
-    }
-    return applyCalculated(q, feedback ? prefillState(q,feedback,initial) : initial, context);
+  const [{ state, calculationError }, setCalculation] = useState(() => {
+    const base = response ? stateFromResponse(q, response) : initialState(q);
+    return tryCalculation(base, () => {
+      const initial = response ? base : reconcileCalculated(q, base, context, populateState(q, context, base));
+      if (paired) {
+        const answers = descriptions.map((i) => initial.answers[i.linkId]).find((a) => a?.length);
+        if (answers) for (const i of descriptions) initial.answers[i.linkId] = answers;
+      }
+      return reconcileCalculated(q, feedback ? prefillState(q, feedback, initial) : initial, context);
+    });
   });
+  function calculate(candidate: FillState, next: LaunchContext) {
+    setCalculation(tryCalculation(state, () => reconcileCalculated(q, candidate, next)));
+  }
   // Triage edits the specification. Later forms can use it without asking again.
   const choices = tracker && questions(q).filter(({ item }) => item.type === "open-choice");
   const specAnswers = choices?.some(({ item }) => item.linkId === "specification")
@@ -210,7 +216,7 @@ function LoadedForm({
   const users = useWorkspace((s) => s.users);
   const prefix = useId();
   const env = fillEnv(q, state, context);
-  const errors = checking ? validateState(q, state, env, { partial: allowIncomplete }) : [];
+  let errors: ReturnType<typeof validateState> = [];
   // A conditional section can disappear above the focused choice or shrink
   // the available scroll range. Preserve the control's screen coordinates.
   const anchor = useRef<{ box: HTMLElement; input: HTMLSelectElement; top: number } | undefined>(undefined);
@@ -222,7 +228,7 @@ function LoadedForm({
     }
     onEdit?.();
     fail("");
-    setState(applyCalculated(q, s, context));
+    calculate(s, context);
   }
   useLayoutEffect(() => {
     const saved = anchor.current;
@@ -529,12 +535,12 @@ function LoadedForm({
   }
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (busy || review || !onSubmit) return;
+    if (busy || calculationError || review || !onSubmit) return;
     check(true);
-    if (validateState(q, state, env, { partial: allowIncomplete }).length) return;
-    wait(true);
-    fail("");
     try {
+      if (validateState(q, state, env, { partial: allowIncomplete }).length) return;
+      wait(true);
+      fail("");
       await onSubmit(answers(allowIncomplete ? "in-progress" : "completed"));
     } catch (e: any) {
       fail(e.message);
@@ -542,24 +548,40 @@ function LoadedForm({
       wait(false);
     }
   }
+  // Visibility, options and validation also evaluate expressions. An invalid
+  // launch context can exhaust the budget even when showing the prior state.
+  let fields: React.ReactNode;
+  let copy: QuestionnaireResponse | undefined;
+  try {
+    if (checking) errors = validateState(q, state, env, { partial: allowIncomplete });
+    fields = renderQuestions(q.item);
+    if (recoverable && (review || error)) copy = answers("in-progress");
+  } catch (cause) {
+    if (!(cause instanceof ExprError)) throw cause;
+    return <div className="iq-form">
+      <p role="alert">{cause.message}</p>
+      {onCancel && <button type="button" className="button quiet" onClick={onCancel}>Cancel</button>}
+    </div>;
+  }
   return (
     <form className="iq-form" onSubmit={submit}>
       {q.description && !review && <Markdown text={q.description} />}
       {review?.((next) => {
-        setState(applyCalculated(q, state, next));
+        calculate(state, next);
         check(false);
       })}
-      {review && recoverable && <AnswerCopy q={q} response={answers("in-progress")} />}
-      <fieldset disabled={busy || !!review}>{renderQuestions(q.item)}</fieldset>
+      {review && copy && <AnswerCopy q={q} response={copy} />}
+      <fieldset disabled={busy || !!review}>{fields}</fieldset>
+      {calculationError && <p role="alert">{calculationError}</p>}
       {!!errors.length && <p role="alert">Check {errors.map((e) => e.label).join(", ")}</p>}
       {error && <p role="alert">{error}</p>}
-      {error && recoverable && !review && <AnswerCopy q={q} response={answers("in-progress")} />}
+      {!review && copy && <AnswerCopy q={q} response={copy} />}
       <footer className="iq-actions">
         {onDraft && (
           <button
             type="button"
             className="button"
-            disabled={busy}
+            disabled={busy || !!calculationError}
             onClick={async () => {
               wait(true);
               fail("");
@@ -580,7 +602,7 @@ function LoadedForm({
             Cancel
           </button>
         )}
-        <button className="button primary" disabled={busy || !!review || !onSubmit}>
+        <button className="button primary" disabled={busy || !!calculationError || !!review || !onSubmit}>
           {busy ? "Saving…" : submitLabel}
         </button>
       </footer>
