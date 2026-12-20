@@ -103,7 +103,7 @@ export function useRounds(enabled = true) {
     },
   );
 }
-function useAccess(enabled = true) {
+export function useAccess(enabled = true) {
   const me = useWorkspace((s) => s.me);
   return useData(enabled && me ? "ballot-roles" : "", (signal) => read<Access>("Basic/$ballot-roles", signal));
 }
@@ -137,7 +137,7 @@ const capacity = (s: Row, access?: Access) =>
   [s.capacity, access?.roles.find((r) => r.id === s.authority)?.name || s.organization, s.interest]
     .filter(Boolean)
     .join(" · ");
-const active = (s: Row, r: Round, access?: Access) =>
+export const active = (s: Row, r: Round, access?: Access) =>
   (!r.schedule && !s.authority) || !!access?.eligible?.includes(s.id);
 function preview(s: Row, r: Round, rows: Row[], access?: Access) {
   if (s.follows && !s.returnVersion) {

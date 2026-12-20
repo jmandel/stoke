@@ -25,15 +25,15 @@ import {
   type Participant,
   type Filters,
 } from "./communityDirectory";
-type Screen = "opening" | "denied" | "unavailable" | "error" | Data;
+type Screen = "empty" | "opening" | "denied" | "unavailable" | "error" | Data;
 
 async function loadCommunity(signal: AbortSignal): Promise<Screen> {
   try {
     const bundle = await read("Practitioner/$community", signal);
-    if (bundle.resourceType !== "Bundle" || bundle.type !== "collection" || !bundle.entry?.length)
+    if (bundle.resourceType !== "Bundle" || bundle.type !== "collection" || (bundle.entry != null && !Array.isArray(bundle.entry)))
       return "error";
-    const data = directoryData(bundle.entry.map((entry:any) => entry.resource));
-    return data.entries.length ? data : "error";
+    const data = directoryData((bundle.entry ?? []).map((entry:any) => entry.resource));
+    return data.entries.length ? data : "empty";
   } catch (error) {
     if (error instanceof ApiError && [401,403].includes(error.status)) return "denied";
     if (error instanceof ApiError && error.status===404) return "unavailable";
@@ -245,6 +245,7 @@ function DirectoryView({ me }: { me: string }) {
         description="HL7 participants, member organizations, and work group leadership."
       />
       {data === "opening" ? <p role="status">Opening directory…</p> :
+        data === "empty" ? <p role="status">There are no directory listings in this workspace yet.</p> :
         data === "denied" && !me ? (
           <section className="community-gate">
             <h2>Sign in to view the Community directory</h2>

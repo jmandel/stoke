@@ -1,3 +1,4 @@
+import { useDialog } from "../ui/Dialog";
 import { ArrowRight } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
 import { answerText, type QuestionnaireResponse } from "../../src/forms/model";
@@ -52,7 +53,6 @@ export function WorkflowForm({
   tracker,
   space,
   done,
-  cancel,
   stage,
   staged,
 }: {
@@ -62,10 +62,10 @@ export function WorkflowForm({
   space?: Space;
   decision: DecisionForm;
   done: (i: Issue) => void;
-  cancel: () => void;
   staged?: QuestionnaireResponse;
   stage?: (qr: QuestionnaireResponse) => void;
 }) {
+  const dialog = useDialog();
   const me = useWorkspace((s) => s.me);
   const [accepted, accept] = useState<Issue>();
   const [conflict, compare] = useState<Issue>();
@@ -217,7 +217,8 @@ export function WorkflowForm({
         response={staged && staged.questionnaire === value.qr.questionnaire ? staged : value.qr}
         previousResponse={value.previousResponse}
         context={{ issue: issue?.raw, user: value.person, space: space?.raw }}
-        onCancel={cancel}
+        onCancel={dialog?.requestClose}
+        onEdit={dialog?.markDirty}
         submitLabel={
           stage
             ? "Stage " + issue?.key

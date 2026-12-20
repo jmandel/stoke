@@ -129,8 +129,15 @@ function useCatalog() {
   );
   return {
     catalog,
-    status: error ? (
-      <div className="an-status" role="alert">
+    status: error?.includes("Analytics is not configured") ? (
+      <section className="page-frame">
+        <h1>Analytics</h1>
+        <p role="status">Analytics isn’t set up for this workspace. Ask your administrator to configure an analytics snapshot.</p>
+        <Link to="/spaces">Browse spaces</Link>
+      </section>
+    ) : error ? (
+      <div className="page-frame" role="alert">
+        <h1>Couldn’t load analytics</h1>
         {error}{" "}
         <button className="button small" onClick={() => retry(attempt + 1)}>
           Retry

@@ -1,0 +1,30 @@
+.iq-form svg.lucide {width:16px;height:16px;flex:none;stroke-width:1.75}
+.iq-form :is(.iq-actions,.iq-check),.iq-control {display:flex;align-items:center;gap:8px}
+.iq-form .iq-actions {justify-content:flex-end;flex-wrap:wrap;gap:6px;margin-top:14px;padding:12px 0 0;border-top:1px solid var(--line)}
+.iq-form fieldset,.iq-group {display:grid;gap:15px;min-width:0}
+.iq-form fieldset {border:0;padding:0;margin:14px 0}
+.iq-form>.iq-actions {position:sticky;bottom:-1px;background:var(--paper);padding-bottom:8px}
+.iq-group {border-left:2px solid var(--line);padding-left:14px}
+.iq-group-fields {display:grid;gap:14px;min-width:0}
+.iq-group-fields[data-group="vote"] {grid-template-columns:repeat(6,minmax(0,1fr));column-gap:10px}
+.iq-group-fields[data-group="vote"]>* {grid-column:1/-1;min-width:0}
+.iq-group-fields[data-group="vote"]>:is([data-field=votefor],[data-field=voteagainst],[data-field=voteabstain]) {grid-column:span 2}
+@media(min-width:640px){
+  .iq-group-fields[data-group="vote"]>:is([data-field=votemover],[data-field=voteseconder]) {grid-column:span 3}
+}
+.iq-answer-copy {display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-block:10px}
+.iq-answer-copy textarea {flex-basis:100%}
+.iq-question {display:grid;min-width:0;gap:6px}
+.iq-control {min-width:0}
+.iq-control .input {flex:1}
+.iq-form label {font-size:13px;font-weight:555}
+.iq-form .input {display:block;width:100%;font-weight:400;resize:vertical;line-height:1.55}
+.iq-form label .input {margin-top:5px}
+.iq-question label>span,.iq-form [role=alert] {color:var(--danger)}
+.iq-form .input[aria-invalid=true] {border-color:var(--flame)}
+.iq-form .iq-check {font-weight:425}
+.iq-prior-note {padding:10px 12px;background:var(--wash);border-radius:7px;color:var(--ink);font-size:13px;line-height:1.5;overflow-wrap:anywhere}
+.iq-prior-note>div {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;font-size:12px;color:var(--subtle)}
+.iq-prior-note b {font-weight:600;color:var(--ink)}
+.iq-prior-note p {margin:6px 0 0;white-space:pre-wrap;max-height:12em;overflow:auto}
+@media(max-width:540px){.iq-form .input {font-size:16px;min-height:44px}}

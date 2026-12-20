@@ -10,7 +10,7 @@ import { request, ApiError } from "./api";
 import { useSnapshot } from "./useData";
 import { Avatar } from "./Avatar";
 import { SpaceMark } from "./SpaceMark";
-import { Overlay } from "./wiki/Overlay";
+import { Dialog, DialogCancel } from "./ui/Dialog";
 import { PageLoading } from "./PageLoading";
 
 const path = "/api/admin/spaces";
@@ -41,6 +41,7 @@ function SearchField({ label, value, update }: { label: string; value: string; u
 
 function Panel({
   heading,
+  dirty,
   action,
   save,
   disabled,
@@ -49,6 +50,7 @@ function Panel({
   refresh,
 }: {
   heading: string;
+  dirty: boolean;
   action?: string;
   save: () => Promise<string>;
   disabled?: boolean;
@@ -78,6 +80,29 @@ function Panel({
   const [busy, wait] = useState(false);
   const [error, fail] = useState<Error>();
   const conflict = error instanceof ApiError && error.status === 412;
+  React.useEffect(() => {
+    if (!dirty) return;
+    const url = location.href;
+    const state = history.state;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    // Intercept Back before the workspace's popstate listener unmounts the editor.
+    function navigate(event: PopStateEvent) {
+      if (window.confirm("Discard unsaved changes and leave settings?")) return;
+      event.stopImmediatePropagation();
+      history.pushState(state, "", url);
+    }
+    window.addEventListener("beforeunload", warn);
+    window.addEventListener("popstate", navigate, true);
+    return () => {
+      window.removeEventListener("beforeunload", warn);
+      window.removeEventListener("popstate", navigate, true);
+    };
+  }, [dirty]);
+
+  function reloadSettings() {
+    if (!dirty || window.confirm("Discard unsaved changes and reload settings?")) refresh();
+  }
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (!action || disabled || busy || conflict) return;
@@ -98,18 +123,17 @@ function Panel({
     }
   }
   return (
-    <Overlay heading={heading} busy={busy} close={close}>
+    <Dialog title={heading} busy={busy} close={close} dirty={dirty} protectBackdrop
+      className="folio-pop" bodyClassName="sa-editor">
       <form ref={form} className="sa-editor" onSubmit={submit}>
         <div className="sa-scroll">
           <fieldset disabled={busy || conflict}>{children}</fieldset>
         </div>
         {error && <p role="alert">{error.message}</p>}
         <footer>
-          <button type="button" className="button" disabled={busy} onClick={close}>
-            {action ? "Cancel" : "Close"}
-          </button>
+          <DialogCancel disabled={busy}>{action ? "Cancel" : "Close"}</DialogCancel>
           {conflict ? (
-            <button type="button" className="button primary" onClick={refresh}>
+            <button type="button" className="button primary" onClick={reloadSettings}>
               Reload settings
             </button>
           ) : (
@@ -121,7 +145,7 @@ function Panel({
           )}
         </footer>
       </form>
-    </Overlay>
+    </Dialog>
   );
 }
 
@@ -346,6 +370,12 @@ function Audiences({
   );
 }
 
+// Membership order has no effect on access.
+function sameMembers(a: string[], b: string[]) {
+  const ids = new Set(a);
+  return a.length === b.length && b.every((id) => ids.has(id));
+}
+
 function SpaceEditor({ item, data, close, refresh }: EditorProps & { item?: ManagedSpace }) {
   const me = useWorkspace((s) => s.me);
   const [name, rename] = useState("");
@@ -359,6 +389,12 @@ function SpaceEditor({ item, data, close, refresh }: EditorProps & { item?: Mana
     }
     return { people: [], managers: [me], groups: [], chairs: [], members: false, signedIn: false };
   });
+  const [initial] = useState({ restricted, policy });
+  const dirty = !!name || !!key || restricted !== initial.restricted ||
+    policy.members !== initial.policy.members || policy.signedIn !== initial.policy.signedIn ||
+    (["people", "managers", "groups", "chairs"] as const).some(
+      (field) => !sameMembers(policy[field], initial.policy[field])
+    );
   const lock =
     item?.visibilityLock ||
     (!data.restricted
@@ -394,6 +430,7 @@ function SpaceEditor({ item, data, close, refresh }: EditorProps & { item?: Mana
   return (
     <Panel
       heading={!item ? "Create space" : action ? "Manage access" : "View access"}
+      dirty={dirty}
       action={action}
       disabled={change && !restricted && !confirmed}
       save={save}
@@ -498,6 +535,7 @@ function GroupEditor({ item, data, close, refresh }: EditorProps & { item?: Grou
   return (
     <Panel
       heading={item ? "Edit group" : "Create group"}
+      dirty={name !== (item?.name ?? "") || !sameMembers(members, item?.members ?? [])}
       action={item ? "Save group" : "Create group"}
       save={save}
       close={close}

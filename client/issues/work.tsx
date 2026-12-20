@@ -1,3 +1,4 @@
+import { DialogCancel } from "../ui/Dialog";
 import {
   ArrowRight,
   ChevronDown,
@@ -378,7 +379,6 @@ export function Detail({ code, compact = false, snapshot, revision = null }: { c
             move={move.move}
             tracker={tr}
             space={sp}
-            cancel={() => setMove(undefined)}
             done={(next) => {
               const status = stateName(tr, next.status);
               const result = next.status === move.issue.status ? "remains " + status : "moved to " + status;
@@ -623,7 +623,7 @@ function IssueEditSheet({ form: opened, current, done, close }: {
     close();
   }
   return (
-    <Sheet className="iq-form-sheet" title={"Edit " + form.issue.key} width={670} close={dismiss}>
+    <Sheet className="iq-form-sheet" title={"Edit " + form.issue.key} width={670} close={dismiss} busy={busy}>
       <form className="iq-form" onSubmit={e => { e.preventDefault(); void save(); }}>
         {form !== opened && (
           <section className="iq-reviewed-scope">
@@ -716,7 +716,7 @@ function IssueEditSheet({ form: opened, current, done, close }: {
               {loading ? "Checking…" : "Review latest"}
             </button>
           </>}
-          <button className="button quiet" type="button" disabled={busy} onClick={dismiss}>{pending ? "Check issue" : "Cancel"}</button>
+          <DialogCancel disabled={busy}>{pending ? "Check issue" : "Cancel"}</DialogCancel>
           <button className="button primary" type="submit" disabled={busy || loading || !!conflicts.length || (changed && !pending)}>{busy ? "Saving…" : pending ? "Retry save" : "Save"}</button>
         </div>
       </form>
@@ -775,7 +775,7 @@ function Edit({ issue: i, tracker: t, close, warning }: { issue: Issue; tracker:
     }
   }
   return (
-    <Sheet className="iq-form-sheet" title={"Edit " + i.key} width={670} close={close}>
+    <Sheet className="iq-form-sheet" title={"Edit " + i.key} width={670} close={close} busy={busy}>
       {warning}
       <form
         className="iq-editor"
@@ -875,9 +875,7 @@ function Edit({ issue: i, tracker: t, close, warning }: { issue: Issue; tracker:
         </details>}
         {error && <p role="alert">{error}</p>}
         <div className="iq-actions">
-          <button className="button quiet" type="button" onClick={close}>
-            Cancel
-          </button>
+          <DialogCancel disabled={busy}>Cancel</DialogCancel>
           <button className="button primary" disabled={busy}>
             Save changes
           </button>
@@ -1125,11 +1123,12 @@ function editProposal(t: Tracker, i: Issue) {
 function ProposalActions({ issue: i, tracker: t, actions }: FlowProps & { actions: WorkflowActions }) {
   const edit = editProposal(t, i);
   const next = proposedAction(t, i);
+  const blocked = next && actions.reason(next);
   const previous = edit && actions.form(edit)?.previousResponse;
   return (
     <>
       <div className="iq-proposal-buttons">
-        {next && !actions.reason(next) && (
+        {next && !blocked && (
           <button className="button small primary" onClick={() => actions.pick(next)}>
             <ArrowRight />
             {next.name}
@@ -1142,19 +1141,20 @@ function ProposalActions({ issue: i, tracker: t, actions }: FlowProps & { action
           </button>
         )}
       </div>
-      {(next?.code.startsWith("resolve-") || next?.code === "defer") && (
+      {blocked && <small className="muted">{blocked === "Choose an account" ? "Sign in to record a resolution." : blocked}</small>}
+      {!blocked && (next?.code.startsWith("resolve-") || next?.code === "defer") && (
         <small>
           Review the disposition and record the work group’s vote from the minutes in the resolution form.
         </small>
       )}
-      {next?.code === "duplicate" && <small>Identify the original issue to mark this one as a duplicate.</small>}
-      {next?.code === "withdraw" && <small>Withdrawal closes the issue as retracted.</small>}
+      {!blocked && next?.code === "duplicate" && <small>Identify the original issue to mark this one as a duplicate.</small>}
+      {!blocked && next?.code === "withdraw" && <small>Withdrawal closes the issue as retracted.</small>}
       {!next && <small>This disposition has no direct resolution action. Review the workflow for next steps.</small>}
       {previous && <PriorNote response={previous} />}
     </>
   );
 }
-function WorkflowBar({
+export function WorkflowBar({
   issue: i,
   tracker: t,
   space,
@@ -1262,6 +1262,76 @@ function WorkflowBar({
               View workflow
             </button>
           )}
+          {extra.length > 0 && (
+            <div className="iq-move-anchor" ref={menu}>
+              <button
+                ref={anchor}
+                className="button small quiet"
+                aria-haspopup="menu"
+                aria-expanded={open}
+                aria-controls={open ? menuId : undefined}
+                onClick={() => show(!open)}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    show(true);
+                  }
+                }}
+              >
+                More actions
+                <ChevronDown />
+              </button>
+              {open && (
+                <div
+                  id={menuId}
+                  role="menu"
+                  aria-label="Workflow actions"
+                  className="iq-moves"
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      show(false);
+                      anchor.current?.focus();
+                      return;
+                    }
+                    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+                    e.preventDefault();
+                    const buttons = [...e.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
+                    const active = buttons.indexOf(document.activeElement as HTMLButtonElement);
+                    buttons[
+                      e.key === "Home"
+                        ? 0
+                        : e.key === "End"
+                          ? buttons.length - 1
+                          : (active + (e.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length
+                    ].focus();
+                  }}
+                >
+                  <p className="eyebrow">From {stateName(t, i.status)}</p>
+                  {extra.map((m) => (
+                    <button
+                      role="menuitem"
+                      aria-label={decisionLabel(t, i, m)}
+                      aria-describedby={menuId + m.code}
+                      key={m.code}
+                      onClick={() => choose(m)}
+                    >
+                      <span>
+                        {decisionLabel(t, i, m)}
+                        <small id={menuId + m.code}>→ {stateName(t, m.to)}</small>
+                      </span>
+                      <ChevronRight />
+                    </button>
+                  ))}
+                  <button role="menuitem" onClick={view}>
+                    <Workflow />
+                    View workflow
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
         </div>
         {!!top.length && (
           <span className="iq-primary-moves">
@@ -1276,76 +1346,6 @@ function WorkflowBar({
           <button className="button small" onClick={() => identify()}>
             Choose account
           </button>
-        )}
-        {extra.length > 0 && (
-          <div className="iq-move-anchor" ref={menu}>
-            <button
-              ref={anchor}
-              className="button small quiet"
-              aria-haspopup="menu"
-              aria-expanded={open}
-              aria-controls={open ? menuId : undefined}
-              onClick={() => show(!open)}
-              onKeyDown={(e) => {
-                if (e.key === "ArrowDown") {
-                  e.preventDefault();
-                  show(true);
-                }
-              }}
-            >
-              More actions
-              <ChevronDown />
-            </button>
-            {open && (
-              <div
-                id={menuId}
-                role="menu"
-                aria-label="Workflow actions"
-                className="iq-moves"
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    show(false);
-                    anchor.current?.focus();
-                    return;
-                  }
-                  if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
-                  e.preventDefault();
-                  const buttons = [...e.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
-                  const active = buttons.indexOf(document.activeElement as HTMLButtonElement);
-                  buttons[
-                    e.key === "Home"
-                      ? 0
-                      : e.key === "End"
-                        ? buttons.length - 1
-                        : (active + (e.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length
-                  ].focus();
-                }}
-              >
-                <p className="eyebrow">From {stateName(t, i.status)}</p>
-                {extra.map((m) => (
-                  <button
-                    role="menuitem"
-                    aria-label={decisionLabel(t, i, m)}
-                    aria-describedby={menuId + m.code}
-                    key={m.code}
-                    onClick={() => choose(m)}
-                  >
-                    <span>
-                      {decisionLabel(t, i, m)}
-                      <small id={menuId + m.code}>→ {stateName(t, m.to)}</small>
-                    </span>
-                    <ChevronRight />
-                  </button>
-                ))}
-                <button role="menuitem" onClick={view}>
-                  <Workflow />
-                  View workflow
-                </button>
-              </div>
-            )}
-          </div>
         )}
         {i.placement && (
           <div className="iq-metadata">

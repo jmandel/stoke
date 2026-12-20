@@ -49,7 +49,8 @@
 .cal-panel{width:min(550px,calc(100vw - 20px));max-width:none;height:auto;max-height:min(92dvh,calc(100dvh - 24px));overflow:hidden;padding:0;border:1px solid var(--line);border-radius:13px;background:var(--paper);color:var(--ink);box-shadow:var(--elevation)}
 .cal-panel.cal-tall,.cal-panel.cal-detail{height:auto;max-height:min(725px,92dvh)}
 .cal-panel::backdrop{background:#07122266}
-.cal-panel[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto;grid-template-columns:minmax(0,1fr)}
+.cal-panel[open]{display:flex;flex-direction:column}
+.cal-panel>:not(.cal-body){flex:none}
 .cal-panel>header,.cal-panel>footer{display:flex;align-items:center;gap:8px;padding:13px 20px;justify-content:space-between;border-bottom:1px solid var(--line)}
 .cal-panel>footer{justify-content:end;flex-wrap:wrap;border-top:1px solid var(--line);border-bottom:0}
 .cal-body{min-height:0;overflow:auto;overscroll-behavior:contain;overflow-anchor:none;padding:20px;overflow-wrap:anywhere;font-size:13px}
@@ -111,11 +112,11 @@
 .cal-page .empty{padding:24px 5px}
 }
 @media(max-width:580px),(pointer:coarse){
-.cal-page .button,.cal-panel .button,.cal-page .icon-button,.cal-options-list button,.cal-view button,.cal-filters>.find-field{min-height:40px}
-.cal-page .icon-button{min-width:38px}
+.cal-page .button,.cal-panel .button,.cal-page .icon-button,.cal-options-list button,.cal-view button,.cal-filters>.find-field{min-height:44px}
+.cal-page .icon-button{min-width:44px}
 .cal-panel>header,.cal-panel>footer,.cal-body{padding:12px}
 .cal-pair{gap:6px}
-.cal-panel .input,.cal-panel select{padding-inline:5px;min-height:40px}
+.cal-panel .input,.cal-panel select{padding-inline:5px;min-height:44px}
 .cal-panel .button{padding-inline:8px}
 }
 fieldset.cal-form{padding:0;border:0;min-width:0;margin:0}

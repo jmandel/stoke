@@ -34,7 +34,10 @@ const CONTEXT_LINES = 2;
 
 export function Redline({ before, after }: { before: string; after: string }) {
   const change = useMemo(() => wordChanges(before, after), [before, after]);
-  const [expanded, setExpanded] = useState<Set<number>>(() => new Set());
+  // Diff indices identify folds only within this comparison.
+  const [folds, setFolds] = useState(() => ({ change, expanded: new Set<number>() }));
+  if (folds.change !== change) setFolds({ change, expanded: new Set() });
+  const { expanded } = folds;
   const hasEdits = !!change?.some(([sign]) => sign !== 0);
 
   return (
@@ -59,7 +62,7 @@ export function Redline({ before, after }: { before: string; after: string }) {
               <button
                 type="button"
                 className="redline-fold"
-                onClick={() => setExpanded((prev) => new Set(prev).add(i))}
+                onClick={() => setFolds((prev) => ({ change, expanded: new Set(prev.expanded).add(i) }))}
               >
                 Show {hiddenCount} unchanged {hiddenCount === 1 ? "line" : "lines"}
               </button>
